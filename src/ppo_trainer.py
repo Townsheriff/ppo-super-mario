@@ -57,6 +57,13 @@ class PPOTrainer:
         self.episode_count = 0
         self.best_x_pos = 0
 
+        # stuck window optimizer
+        self.last_progress_step = 0
+        self.last_x_pos = 0
+        # ~2–3 seconds of real time depending on frame skip
+        self.stuck_window = 150
+        self.stuck_step_penalty = -0.5
+
 
     def _setup_seed(self) -> None:
         """Set random seeds for reproducibility."""
@@ -144,17 +151,35 @@ class PPOTrainer:
 
         return reward
 
-    def _step_env(self, action: int) -> tuple[np.ndarray, float, bool, dict[str, Any]]:
-        """Execute one environment step and compute combined reward."""
+    def _step_env(self, action: int):
         next_obs_np, ext_reward, terminated, truncated, info = self.env.step(action)
         done = terminated or truncated
+
+        done, ext_reward = self._detect_stuck_env(info, done, ext_reward)        
         reward = self._compute_intrinsic_reward(float(ext_reward), info)
 
-        # Track episode stats (extrinsic reward only)
         self.episode_return += float(ext_reward)
         self.episode_len += 1
 
         return next_obs_np, reward, done, info
+
+    def _detect_stuck_env(self, info: dict, done: bool, ext_reward: float):
+        x_pos = self._get_x_pos(info)
+
+        if x_pos is not None:
+            x_pos = int(x_pos)
+
+            if x_pos > self.last_x_pos:
+                self.last_x_pos = x_pos
+                self.last_progress_step = self.global_step
+
+            steps_since_progress = self.global_step - self.last_progress_step
+
+            if steps_since_progress > self.stuck_window:
+                done = True
+                ext_reward -= self.stuck_step_penalty
+
+        return done, ext_reward
 
     def _handle_episode_end(self, info: dict[str, Any]) -> None:
         """Log episode stats and reset for new episode."""
@@ -166,6 +191,10 @@ class PPOTrainer:
         # Reset environment
         obs_np, info = self.env.reset()
         self.obs = self.stacker.reset(obs_np).squeeze(0)
+
+
+        self.last_x_pos = self._get_x_pos(info)
+        self.last_progress_step = self.global_step
 
         # Reset episode trackers
         self.episode_return = 0.0

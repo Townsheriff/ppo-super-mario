@@ -52,13 +52,28 @@ class ActorCriticCNN(nn.Module):
 
     @torch.no_grad()
     def act(self, x: torch.Tensor):
+        """Sample action during training (returns action, log_prob, value)."""
         logits, value = self.forward(x)
         dist = Categorical(logits=logits)
         action = dist.sample()
         logp = dist.log_prob(action)
         return action, logp, value
 
+    @torch.no_grad()
+    def act_greedy(self, x: torch.Tensor) -> int:
+        """Select best action (for inference/evaluation)."""
+        logits, _ = self.forward(x)
+        return int(torch.argmax(logits, dim=-1).item())
+
+    @torch.no_grad()
+    def act_sample(self, x: torch.Tensor) -> int:
+        """Sample action (for inference/evaluation)."""
+        logits, _ = self.forward(x)
+        dist = Categorical(logits=logits)
+        return int(dist.sample().item())
+
     def evaluate_actions(self, x: torch.Tensor, actions: torch.Tensor):
+        """Evaluate actions during training (returns log_prob, entropy, value)."""
         logits, value = self.forward(x)
         dist = Categorical(logits=logits)
         logp = dist.log_prob(actions)
