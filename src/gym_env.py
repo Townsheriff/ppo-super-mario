@@ -83,6 +83,37 @@ class SingleLife(gym.Wrapper):
     return obs, reward, terminated, truncated, info
 
 
+class StuckDetection(gym.Wrapper):
+  def __init__(self, env, stuck_window: int = 150, stuck_penalty: float = 0.5):
+    super().__init__(env)
+    self.stuck_window = stuck_window
+    self.stuck_penalty = stuck_penalty
+    self._last_x_pos = 0
+    self._steps_since_progress = 0
+
+  def reset(self, **kwargs):
+    obs, info = self.env.reset(**kwargs)
+    self._last_x_pos = info.get("x_pos", 0) or 0
+    self._steps_since_progress = 0
+    return obs, info
+
+  def step(self, action):
+    obs, reward, terminated, truncated, info = self.env.step(action)
+    x_pos = info.get("x_pos", 0) or 0
+
+    if x_pos > self._last_x_pos:
+      self._last_x_pos = x_pos
+      self._steps_since_progress = 0
+    else:
+      self._steps_since_progress += 1
+
+    if self._steps_since_progress > self.stuck_window:
+      terminated = True
+      reward -= self.stuck_penalty
+
+    return obs, reward, terminated, truncated, info
+
+
 def make_env(render: bool = True, action_repeat: int = 4):
   env = gym_super_mario_bros.make(
     id="SuperMarioBros-v3",
@@ -91,6 +122,7 @@ def make_env(render: bool = True, action_repeat: int = 4):
   )
   env = JoypadSpace(env, COMPLEX_MOVEMENT)
   env = SingleLife(env)
+  env = StuckDetection(env)
   env = ActionRepeat(env, repeat=action_repeat)
   env = GrayScaleResize(env)
   env = FrameStack(env, n_frames=4)

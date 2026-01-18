@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -34,7 +34,6 @@ class PPOHyperParams:
   minibatch_size: int = 256
   target_kl: float = 0.02
   value_clip: bool = True
-  intrinsic_bonus: float = 0.02
   checkpoint_freq: int = 100_000
   render: bool = False
   seed: int = 0
@@ -60,15 +59,7 @@ class PPOTrainer:
     # Per-environment episode tracking
     self.episode_returns: np.ndarray = None  # type: ignore[assignment]
     self.episode_lens: np.ndarray = None  # type: ignore[assignment]
-    self.best_x_pos: np.ndarray = None  # type: ignore[assignment]
     self.episode_count = 0
-
-    # Per-environment stuck detection
-    self.last_progress_step: np.ndarray = None  # type: ignore[assignment]
-    self.last_x_pos: np.ndarray = None  # type: ignore[assignment]
-    # ~2–3 seconds of real time depending on frame skip
-    self.stuck_window = 150
-    self.stuck_step_penalty = -0.5
 
   def _setup_seed(self) -> None:
     """Set random seeds for reproducibility."""
@@ -130,17 +121,12 @@ class PPOTrainer:
     self.optimizer = self._setup_optimizer()
 
     # Initial environment reset
-    obs_np, infos = self.env.reset()
-    infos = self._infos_to_list(infos)
-
+    obs_np, _ = self.env.reset()
     self.obs = self._obs_to_tensor(obs_np)  # (n_envs, 4, 84, 84)
 
     # Initialize per-environment tracking arrays
     self.episode_returns = np.zeros(self.hp.n_envs, dtype=np.float32)
     self.episode_lens = np.zeros(self.hp.n_envs, dtype=np.int32)
-    self.best_x_pos = np.array([self._get_x_pos(info) for info in infos], dtype=np.int32)
-    self.last_x_pos = self.best_x_pos.copy()
-    self.last_progress_step = np.zeros(self.hp.n_envs, dtype=np.int32)
     self.start_time = time.time()
 
   def setup(self) -> None:
@@ -151,23 +137,6 @@ class PPOTrainer:
   # -------------------------------------------------------------------------
   # Environment Interaction
   # -------------------------------------------------------------------------
-
-  @staticmethod
-  def _get_x_pos(info: dict[str, Any]) -> int:
-    """Safely extract x_pos from environment info."""
-    return int(info.get("x_pos", 0) or 0)
-
-  def _compute_intrinsic_rewards(self, ext_rewards: np.ndarray, infos: list) -> np.ndarray:
-    """Add exploration bonus for reaching new maximum x position (vectorized)."""
-    rewards = ext_rewards.copy()
-    for i, info in enumerate(infos):
-      x_pos = info.get("x_pos")
-      if x_pos is not None:
-        x_pos_i = int(x_pos)
-        if x_pos_i > self.best_x_pos[i]:
-          self.best_x_pos[i] = x_pos_i
-          rewards[i] += self.hp.intrinsic_bonus
-    return rewards
 
   def _infos_to_list(self, infos_dict: dict) -> list:
     """Convert vectorized env info dict to list of dicts."""
@@ -193,36 +162,11 @@ class PPOTrainer:
     dones = terminateds | truncateds
     infos = self._infos_to_list(infos_dict)
 
-    # Apply stuck detection
-    dones, ext_rewards = self._detect_stuck_envs(infos, dones, ext_rewards)
-
-    # Compute intrinsic rewards
-    rewards = self._compute_intrinsic_rewards(ext_rewards, infos)
-
     # Update episode tracking
     self.episode_returns += ext_rewards
     self.episode_lens += 1
 
-    return next_obs_np, rewards, dones, infos
-
-  def _detect_stuck_envs(self, infos: list, dones: np.ndarray, ext_rewards: np.ndarray):
-    """Detect stuck agents and force episode termination (vectorized)."""
-    dones = dones.copy()
-    ext_rewards = ext_rewards.copy()
-
-    for i, info in enumerate(infos):
-      x_pos = self._get_x_pos(info)
-      if x_pos is not None:
-        if x_pos > self.last_x_pos[i]:
-          self.last_x_pos[i] = x_pos
-          self.last_progress_step[i] = self.global_step
-
-        steps_since_progress = self.global_step - self.last_progress_step[i]
-        if steps_since_progress > self.stuck_window:
-          dones[i] = True
-          ext_rewards[i] -= self.stuck_step_penalty
-
-    return dones, ext_rewards
+    return next_obs_np, ext_rewards, dones, infos
 
   def _handle_episode_ends(self, dones: np.ndarray, infos: list, buffer: RolloutBuffer | None = None) -> None:
     """Handle episode endings for environments that are done (vectorized)."""
@@ -235,11 +179,8 @@ class PPOTrainer:
           buf.record_episode(float(self.episode_returns[i]), int(self.episode_lens[i]))
 
         # Vectorized envs auto-reset; FrameStack wrapper handles frame stack reset
-        self.last_x_pos[i] = 0
-        self.last_progress_step[i] = self.global_step
         self.episode_returns[i] = 0.0
         self.episode_lens[i] = 0
-        self.best_x_pos[i] = 0
 
   def _log_batch_stats(self) -> None:
     """Print batch-level episode statistics."""
