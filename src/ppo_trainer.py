@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -401,8 +401,10 @@ class PPOTrainer:
   # Checkpointing
   # -------------------------------------------------------------------------
 
-  def save_checkpoint(self, path: str = "ppo_mario_ckpt.pt") -> None:
+  def save_checkpoint(self, path: str | None = None) -> None:
     """Save model and optimizer state."""
+    if path is None:
+      path = f"ppo_mario_ckpt_step_{self.global_step}.pt"
     checkpoint = {
       "model": self.model.state_dict(),
       "optimizer": self.optimizer.state_dict(),
@@ -410,17 +412,19 @@ class PPOTrainer:
       "device": self.device.type,
     }
     torch.save(checkpoint, path)
-    print(f"Saved checkpoint at step {self.global_step}")
+    print(f"Saved checkpoint at step {self.global_step} ({path})")
 
-  def save_final_policy(self, path: str = "ppo_mario_policy.pt") -> None:
+  def save_final_policy(self, path: str | None = None) -> None:
     """Save final trained policy weights."""
+    if path is None:
+      path = f"ppo_mario_policy_final_step_{self.global_step}.pt"
     torch.save(self.model.state_dict(), path)
     print(f"Training complete. Saved: {path}")
 
   def _should_checkpoint(self) -> bool:
-    """Check if it's time to save a checkpoint."""
-    batch_size = self.hp.rollout_steps * self.hp.n_envs
-    return self.global_step % self.hp.checkpoint_freq < batch_size
+    """Check if we crossed a checkpoint boundary during the last rollout."""
+    prev_step = self.global_step - self.hp.rollout_steps
+    return prev_step // self.hp.checkpoint_freq < self.global_step // self.hp.checkpoint_freq
 
   # -------------------------------------------------------------------------
   # Main Training Loop

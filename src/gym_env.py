@@ -91,4 +91,4 @@ def make_vec_env(n_envs: int, render: bool = False, action_repeat: int = 4):
     make_env_fn(render=render if i == 0 else False, action_repeat=action_repeat)
     for i in range(n_envs)
   ]
-  return gym.vector.AsyncVectorEnv(env_fns)
+  return gym.vector.AsyncVectorEnv(env_fns, context="spawn")
