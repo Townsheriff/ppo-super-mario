@@ -1,4 +1,13 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Iterator
+
 import torch
+from einops import rearrange
+
+if TYPE_CHECKING:
+    from jaxtyping import Float, Int64
+    from torch import Tensor
 
 
 class RolloutBuffer:
@@ -9,53 +18,96 @@ class RolloutBuffer:
         self.total_size = steps * n_envs
 
         # Storage: (steps, n_envs, ...) for obs, (steps, n_envs) for scalars
-        self.obs = torch.zeros((steps, n_envs) + obs_shape, device=device)
-        self.actions = torch.zeros((steps, n_envs), device=device, dtype=torch.long)
-        self.logp = torch.zeros((steps, n_envs), device=device)
-        self.rewards = torch.zeros((steps, n_envs), device=device)
-        self.dones = torch.zeros((steps, n_envs), device=device)
-        self.values = torch.zeros((steps, n_envs), device=device)
+        self.obs: "Float[Tensor, 'steps n_envs *obs_shape']" = torch.zeros(
+            (steps, n_envs) + obs_shape, device=device
+        )
+        self.actions: "Int64[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device, dtype=torch.long
+        )
+        self.logp: "Float[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device
+        )
+        self.rewards: "Float[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device
+        )
+        self.dones: "Float[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device
+        )
+        self.values: "Float[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device
+        )
 
-        self.advantages = torch.zeros((steps, n_envs), device=device)
-        self.returns = torch.zeros((steps, n_envs), device=device)
+        self.advantages: "Float[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device
+        )
+        self.returns: "Float[Tensor, 'steps n_envs']" = torch.zeros(
+            (steps, n_envs), device=device
+        )
 
         self.ptr = 0
 
-    def add(self, obs, action, logp, reward, done, value):
+    def add(
+        self,
+        obs: "Float[Tensor, 'n_envs *obs_shape']",
+        action: "Int64[Tensor, 'n_envs']",
+        logp: "Float[Tensor, 'n_envs']",
+        reward: "Float[Tensor, 'n_envs']",
+        done: "Float[Tensor, 'n_envs']",
+        value: "Float[Tensor, 'n_envs']",
+    ) -> None:
         """Add a batch of transitions for all environments."""
         i = self.ptr
-        self.obs[i].copy_(obs)          # (n_envs, *obs_shape)
-        self.actions[i] = action        # (n_envs,)
-        self.logp[i] = logp             # (n_envs,)
-        self.rewards[i] = reward        # (n_envs,)
-        self.dones[i] = done            # (n_envs,)
-        self.values[i] = value          # (n_envs,)
+        self.obs[i].copy_(obs)
+        self.actions[i] = action
+        self.logp[i] = logp
+        self.rewards[i] = reward
+        self.dones[i] = done
+        self.values[i] = value
         self.ptr += 1
 
-    def compute_gae(self, last_value: torch.Tensor, gamma: float, lam: float):
+    def compute_gae(
+        self,
+        last_value: "Float[Tensor, 'n_envs']",
+        gamma: float,
+        lam: float,
+    ) -> None:
         """Compute GAE for all environments in parallel."""
-        adv = torch.zeros(self.n_envs, device=self.device)
+        adv: "Float[Tensor, 'n_envs']" = torch.zeros(self.n_envs, device=self.device)
+
         for t in reversed(range(self.steps)):
             nonterminal = 1.0 - self.dones[t]  # (n_envs,)
             next_value = last_value if t == self.steps - 1 else self.values[t + 1]
             delta = self.rewards[t] + gamma * next_value * nonterminal - self.values[t]
             adv = delta + gamma * lam * nonterminal * adv
             self.advantages[t] = adv
+
         self.returns = self.advantages + self.values
 
-    def get_batches(self, minibatch_size: int):
+    def get_batches(
+        self, minibatch_size: int
+    ) -> Iterator[
+        tuple[
+            "Float[Tensor, 'mb *obs_shape']",
+            "Int64[Tensor, 'mb']",
+            "Float[Tensor, 'mb']",
+            "Float[Tensor, 'mb']",
+            "Float[Tensor, 'mb']",
+            "Float[Tensor, 'mb']",
+        ]
+    ]:
         """Yield minibatches by flattening (steps, n_envs) into single dimension."""
         # Flatten to (steps * n_envs, ...)
-        obs_flat = self.obs.reshape((self.total_size,) + self.obs.shape[2:])
-        actions_flat = self.actions.reshape(self.total_size)
-        logp_flat = self.logp.reshape(self.total_size)
-        advantages_flat = self.advantages.reshape(self.total_size)
-        returns_flat = self.returns.reshape(self.total_size)
-        values_flat = self.values.reshape(self.total_size)
+        obs_flat = rearrange(self.obs, "s e ... -> (s e) ...")
+        actions_flat = rearrange(self.actions, "s e -> (s e)")
+        logp_flat = rearrange(self.logp, "s e -> (s e)")
+        advantages_flat = rearrange(self.advantages, "s e -> (s e)")
+        returns_flat = rearrange(self.returns, "s e -> (s e)")
+        values_flat = rearrange(self.values, "s e -> (s e)")
 
         idx = torch.randperm(self.total_size, device=self.device)
+
         for start in range(0, self.total_size, minibatch_size):
-            mb = idx[start:start + minibatch_size]
+            mb = idx[start : start + minibatch_size]
             yield (
                 obs_flat[mb],
                 actions_flat[mb],
@@ -65,5 +117,5 @@ class RolloutBuffer:
                 values_flat[mb],
             )
 
-    def reset(self):
+    def reset(self) -> None:
         self.ptr = 0

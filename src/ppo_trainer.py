@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -10,6 +12,10 @@ from src.actor_critic import ActorCriticCNN
 from src.frame_stack import FrameStack4
 from src.gym_env import make_env, make_vec_env
 from src.rollout_buffer import RolloutBuffer
+
+if TYPE_CHECKING:
+    from jaxtyping import Float, Int64
+    from torch import Tensor
 
 
 @dataclass
@@ -41,31 +47,30 @@ class PPOTrainer:
         self.n_envs = hp.n_envs
 
         # Will be initialized in setup
-        self.device: torch.device = None
+        self.device: torch.device = None  # type: ignore[assignment]
         self.env = None
-        self.model: ActorCriticCNN = None
-        self.optimizer: torch.optim.Adam = None
-        self.stacker: FrameStack4 = None
-        self.buffer: RolloutBuffer = None
+        self.model: ActorCriticCNN = None  # type: ignore[assignment]
+        self.optimizer: torch.optim.Adam = None  # type: ignore[assignment]
+        self.stacker: FrameStack4 = None  # type: ignore[assignment]
+        self.buffer: RolloutBuffer = None  # type: ignore[assignment]
 
         # Training state
         self.global_step = 0
         self.start_time = 0.0
-        self.obs: torch.Tensor = None  # (n_envs, 4, 84, 84)
+        self.obs: "Float[Tensor, 'n_envs 4 84 84']" = None  # type: ignore[assignment]
 
         # Per-environment episode tracking
-        self.episode_returns: np.ndarray = None  # (n_envs,)
-        self.episode_lens: np.ndarray = None     # (n_envs,)
-        self.best_x_pos: np.ndarray = None       # (n_envs,)
+        self.episode_returns: np.ndarray = None  # type: ignore[assignment]
+        self.episode_lens: np.ndarray = None  # type: ignore[assignment]
+        self.best_x_pos: np.ndarray = None  # type: ignore[assignment]
         self.episode_count = 0
 
         # Per-environment stuck detection
-        self.last_progress_step: np.ndarray = None  # (n_envs,)
-        self.last_x_pos: np.ndarray = None          # (n_envs,)
+        self.last_progress_step: np.ndarray = None  # type: ignore[assignment]
+        self.last_x_pos: np.ndarray = None  # type: ignore[assignment]
         # ~2–3 seconds of real time depending on frame skip
         self.stuck_window = 150
         self.stuck_step_penalty = -0.5
-
 
     def _setup_seed(self) -> None:
         """Set random seeds for reproducibility."""
@@ -202,7 +207,7 @@ class PPOTrainer:
             dones = np.array([terminated or truncated], dtype=bool)
             infos = [info]
         else:
-            next_obs_np, ext_rewards, terminateds, truncateds, infos_dict = self.env.step(actions)
+            next_obs_np, ext_rewards, terminateds, truncateds, infos_dict = (self.env.step(actions))
             ext_rewards = ext_rewards.astype(np.float32)
             dones = terminateds | truncateds
             infos = self._infos_to_list(infos_dict)
@@ -295,7 +300,7 @@ class PPOTrainer:
 
             # Get actions from policy for all envs
             with torch.no_grad():
-                actions, logps, values = self.model.act(self.obs)  # (n_envs,), (n_envs,), (n_envs,)
+                actions, logps, values = self.model.act(self.obs)
             actions_np = actions.cpu().numpy()
 
             # Step all environments
@@ -303,12 +308,12 @@ class PPOTrainer:
 
             # Store transitions for all envs
             self.buffer.add(
-                obs=self.obs,                                                        # (n_envs, 4, 84, 84)
-                action=actions,                                                      # (n_envs,)
-                logp=logps,                                                          # (n_envs,)
-                reward=torch.tensor(rewards, device=self.device, dtype=torch.float32),  # (n_envs,)
-                done=torch.tensor(dones, device=self.device, dtype=torch.float32),      # (n_envs,)
-                value=values,                                                        # (n_envs,)
+                obs=self.obs,
+                action=actions,
+                logp=logps,
+                reward=torch.tensor(rewards, device=self.device, dtype=torch.float32),
+                done=torch.tensor(dones, device=self.device, dtype=torch.float32),
+                value=values,
             )
 
             # Handle episode endings and update observations
@@ -316,7 +321,7 @@ class PPOTrainer:
                 next_obs_np = self._handle_episode_ends(dones, infos, next_obs_np)
 
             # Update observations for all envs
-            self.obs = self.stacker.step(next_obs_np)  # (n_envs, 4, 84, 84)
+            self.obs = self.stacker.step(next_obs_np)
 
             if self.global_step >= self.hp.total_timesteps:
                 break
@@ -326,7 +331,7 @@ class PPOTrainer:
         # Bootstrap value estimate for all envs
         self.model.eval()
         with torch.no_grad():
-            _, last_values = self.model.forward(self.obs)  # (n_envs,)
+            _, last_values = self.model.forward(self.obs)
 
         # Compute GAE
         self.buffer.compute_gae(
@@ -341,8 +346,10 @@ class PPOTrainer:
         self.buffer.advantages = (self.buffer.advantages - adv_mean) / adv_std
 
     def _compute_policy_loss(
-        self, advantages: torch.Tensor, ratio: torch.Tensor
-    ) -> torch.Tensor:
+        self,
+        advantages: "Float[Tensor, 'mb']",
+        ratio: "Float[Tensor, 'mb']",
+    ) -> "Float[Tensor, '']":
         """Compute clipped surrogate policy loss."""
         pg_loss1 = -advantages * ratio
         pg_loss2 = -advantages * torch.clamp(
@@ -352,10 +359,10 @@ class PPOTrainer:
 
     def _compute_value_loss(
         self,
-        new_values: torch.Tensor,
-        old_values: torch.Tensor,
-        returns: torch.Tensor,
-    ) -> torch.Tensor:
+        new_values: "Float[Tensor, 'mb']",
+        old_values: "Float[Tensor, 'mb']",
+        returns: "Float[Tensor, 'mb']",
+    ) -> "Float[Tensor, '']":
         """Compute value loss with optional clipping."""
         if self.hp.value_clip:
             v_clipped = old_values + torch.clamp(
@@ -368,12 +375,12 @@ class PPOTrainer:
 
     def _update_minibatch(
         self,
-        mb_obs: torch.Tensor,
-        mb_actions: torch.Tensor,
-        mb_old_logp: torch.Tensor,
-        mb_advantages: torch.Tensor,
-        mb_returns: torch.Tensor,
-        mb_old_values: torch.Tensor,
+        mb_obs: "Float[Tensor, 'mb 4 84 84']",
+        mb_actions: "Int64[Tensor, 'mb']",
+        mb_old_logp: "Float[Tensor, 'mb']",
+        mb_advantages: "Float[Tensor, 'mb']",
+        mb_returns: "Float[Tensor, 'mb']",
+        mb_old_values: "Float[Tensor, 'mb']",
     ) -> float:
         """Perform one gradient update on a minibatch. Returns approx KL."""
         # Ensure consistent memory format
@@ -475,4 +482,3 @@ class PPOTrainer:
 
         self.env.close()
         self.save_final_policy()
-
