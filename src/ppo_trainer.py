@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 class PPOHyperParams:
   total_timesteps: int = 3_000_000
   n_envs: int = 24  # Number of parallel environments (8 is PPO paper default for Atari)
-  rollout_steps: int = 256  # Steps per env per rollout (total batch = n_envs * rollout_steps)
+  rollout_steps: int = 2048  # Steps per env per rollout (total batch = n_envs * rollout_steps)
   gamma: float = 0.99
   gae_lambda: float = 0.95
   clip_coef: float = 0.1
@@ -30,7 +30,7 @@ class PPOHyperParams:
   vf_coef: float = 0.5
   max_grad_norm: float = 0.5
   lr: float = 2.5e-4
-  update_epochs: int = 4
+  update_epochs: int = 16
   minibatch_size: int = 256
   target_kl: float = 0.02
   value_clip: bool = True
