@@ -186,17 +186,10 @@ class PPOTrainer:
 
     def _step_envs(self, actions: np.ndarray):
         """Step all environments with given actions (vectorized)."""
-        if self.hp.n_envs == 1:
-            next_obs_np, ext_reward, terminated, truncated, info = self.env.step(actions[0])
-            next_obs_np = next_obs_np[np.newaxis, ...]
-            ext_rewards = np.array([ext_reward], dtype=np.float32)
-            dones = np.array([terminated or truncated], dtype=bool)
-            infos = [info]
-        else:
-            next_obs_np, ext_rewards, terminateds, truncateds, infos_dict = (self.env.step(actions))
-            ext_rewards = ext_rewards.astype(np.float32)
-            dones = terminateds | truncateds
-            infos = self._infos_to_list(infos_dict)
+        next_obs_np, ext_rewards, terminateds, truncateds, infos_dict = (self.env.step(actions))
+        ext_rewards = ext_rewards.astype(np.float32)
+        dones = terminateds | truncateds
+        infos = self._infos_to_list(infos_dict)
 
         # Apply stuck detection
         dones, ext_rewards = self._detect_stuck_envs(infos, dones, ext_rewards)

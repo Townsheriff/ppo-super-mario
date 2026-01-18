@@ -10,4 +10,4 @@ wheels/
 .venv
 
 # Checkpoints
-ppo_mario_ckpt.pt
+*.pt
