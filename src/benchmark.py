@@ -4,8 +4,9 @@ import functools
 import statistics
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import torch
 
@@ -23,6 +24,7 @@ def benchmark(name: str | None = None) -> Callable[[Callable[P, T]], Callable[P,
     benchmark_name = name if name is not None else func.__name__.lstrip("_")
     setattr(func, BENCHMARK_ATTR, benchmark_name)
     return func
+
   return decorator
 
 
@@ -94,6 +96,7 @@ class BenchmarkTimer:
             self.stats[name].times.append(elapsed)
 
       return wrapper
+
     return decorator
 
   def print_summary(self) -> None:
@@ -104,11 +107,15 @@ class BenchmarkTimer:
     print("BENCHMARK SUMMARY")
     print("=" * 80)
 
-    longest_name = max(len(name) for name in self.stats.keys())
+    longest_name = max(len(name) for name in self.stats)
     header_fmt = f"{{:<{longest_name}}} | {{:>12}} | {{:>12}} | {{:>12}} | {{:>12}} | {{:>8}}"
-    row_fmt = f"{{:<{longest_name}}} | {{:>12.4f}} | {{:>12.4f}} | {{:>12.4f}} | {{:>12.4f}} | {{:>8}}"
+    row_fmt = (
+      f"{{:<{longest_name}}} | {{:>12.4f}} | {{:>12.4f}} | {{:>12.4f}} | {{:>12.4f}} | {{:>8}}"
+    )
 
-    print(header_fmt.format("Component", "Mean (s)", "Std Dev (s)", "Total (s)", "Max (s)", "Samples"))
+    print(
+      header_fmt.format("Component", "Mean (s)", "Std Dev (s)", "Total (s)", "Max (s)", "Samples")
+    )
     print("-" * 80)
 
     sorted_stats = sorted(self.stats.items(), key=lambda x: x[1].total, reverse=True)
@@ -123,7 +130,9 @@ class BenchmarkTimer:
 
     slowest_name, slowest_stat = sorted_stats[0]
     percentage = (slowest_stat.total / total_time * 100) if total_time > 0 else 0
-    print(f"\nSlowest component: {slowest_name} ({slowest_stat.mean:.4f}s avg, {percentage:.1f}% of total)")
+    print(
+      f"\nSlowest component: {slowest_name} ({slowest_stat.mean:.4f}s avg, {percentage:.1f}% of total)"
+    )
     print("=" * 80 + "\n")
 
   def get_stats(self) -> dict[str, BenchmarkStats]:
