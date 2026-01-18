@@ -11,6 +11,7 @@ import torch.nn as nn
 from src.actor_critic import ActorCriticCNN
 from src.gym_env import make_vec_env
 from src.rollout_buffer import RolloutBuffer
+from src.benchmark import TIMER
 
 if TYPE_CHECKING:
     from jaxtyping import Float, Int64
@@ -38,7 +39,6 @@ class PPOHyperParams:
     log_freq: int = 10  # episodes
     render: bool = False
     seed: int = 0
-
 
 class PPOTrainer:
     def __init__(self, hp: PPOHyperParams):
@@ -184,6 +184,7 @@ class PPOTrainer:
                     info_list[i][key] = val
         return info_list
 
+    @TIMER.measure("PPOTrainer._step_envs", warmup=True)
     def _step_envs(self, actions: np.ndarray):
         """Step all environments with given actions (vectorized)."""
         next_obs_np, ext_rewards, terminateds, truncateds, infos_dict = (self.env.step(actions))
@@ -254,6 +255,7 @@ class PPOTrainer:
             f"best_x={self.best_x_pos[env_idx]}"
         )
 
+    @TIMER.measure("PPOTrainer.collect_rollout", warmup=True)
     def collect_rollout(self) -> None:
         """Collect a full rollout of experiences into the buffer (vectorized)."""
         self.model.eval()
@@ -290,6 +292,7 @@ class PPOTrainer:
             if self.global_step >= self.hp.total_timesteps:
                 break
 
+    @TIMER.measure("PPOTrainer.compute_advantages", warmup=True)
     def compute_advantages(self) -> None:
         """Compute GAE advantages and normalize them (vectorized)."""
         # Bootstrap value estimate for all envs
@@ -377,6 +380,7 @@ class PPOTrainer:
             approx_kl = (mb_old_logp - new_logp).mean().clamp_min(0.0)
         return float(approx_kl.item())
 
+    @TIMER.measure("PPOTrainer.update_policy", warmup=5)
     def update_policy(self) -> None:
         """Run PPO update epochs with early stopping on KL divergence."""
         self.model.train()
@@ -424,7 +428,6 @@ class PPOTrainer:
     # -------------------------------------------------------------------------
 
     def train(self) -> None:
-        self.setup()
         batch_size = self.hp.rollout_steps * self.hp.n_envs
         print(f"Training with {self.hp.n_envs} parallel environments, batch_size={batch_size}")
 

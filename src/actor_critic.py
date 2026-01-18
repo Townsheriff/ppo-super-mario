@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
+from src.benchmark import TIMER
 
 if TYPE_CHECKING:
     from jaxtyping import Float, Int64
@@ -52,6 +53,7 @@ class ActorCriticCNN(nn.Module):
         nn.init.orthogonal_(self.pi[-1].weight, gain=0.01)
         nn.init.orthogonal_(self.v[-1].weight, gain=1.0)
 
+    @TIMER.measure("ActorCriticCNN.forward", warmup=True)
     def forward(
         self, x: "Float[Tensor, 'B 4 84 84']"
     ) -> tuple["Float[Tensor, 'B n_actions']", "Float[Tensor, 'B']"]:
@@ -60,6 +62,7 @@ class ActorCriticCNN(nn.Module):
         value = self.v(z).squeeze(-1)
         return logits, value
 
+    @TIMER.measure("ActorCriticCNN.act", warmup=True)
     @torch.no_grad()
     def act(
         self, x: "Float[Tensor, 'B 4 84 84']"
@@ -88,6 +91,7 @@ class ActorCriticCNN(nn.Module):
         dist = Categorical(logits=logits)
         return int(dist.sample().item())
 
+    @TIMER.measure("ActorCriticCNN.evaluate_actions", warmup=True)
     def evaluate_actions(
         self,
         x: "Float[Tensor, 'B 4 84 84']",
