@@ -5,7 +5,6 @@ import torch
 import torch.nn as nn
 
 from src.gym_env import make_env
-from src.frame_stack import FrameStack4
 from src.actor_critic import ActorCriticCNN
 
 
@@ -18,6 +17,11 @@ def load_weights(model: nn.Module, path: str, device: torch.device):
     # Handle torch.compile() prefix - compiled models save with "_orig_mod." prefix
     state = {k.replace("_orig_mod.", ""): v for k, v in state.items()}
     model.load_state_dict(state, strict=True)
+
+
+def obs_to_tensor(obs_np: np.ndarray, device: torch.device) -> torch.Tensor:
+    """Convert numpy observation to normalized tensor on device."""
+    return torch.from_numpy(obs_np).unsqueeze(0).to(device=device, dtype=torch.float32) / 255.0
 
 
 def main():
@@ -47,11 +51,9 @@ def main():
 
     load_weights(model, args.ckpt, device)
 
-    stacker = FrameStack4(device=device)
-
     for ep in range(1, args.episodes + 1):
         obs_np, info = env.reset()
-        obs = stacker.reset(obs_np)  # (1,4,84,84)
+        obs = obs_to_tensor(obs_np, device)  # (1, 4, 84, 84)
 
         done = False
         total_reward = 0.0
@@ -63,7 +65,7 @@ def main():
             else:
                 action = model.act_sample(obs)
 
-            next_obs_np, reward, terminated, truncated, info = env.step(action)
+            obs_np, reward, terminated, truncated, info = env.step(action)
             done = terminated or truncated
 
             total_reward += float(reward)
@@ -72,7 +74,7 @@ def main():
             if done:
                 break
 
-            obs = stacker.step(next_obs_np)
+            obs = obs_to_tensor(obs_np, device)
 
         x_pos = info.get("x_pos", "N/A")
         t_left = info.get("time", "N/A")

@@ -1,0 +1,213 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+
+\lstset{
+    language=Python,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue},
+    commentstyle=\color{gray},
+    stringstyle=\color{orange},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    frame=single,
+    breaklines=true,
+    float=htbp
+}
+
+\title{Generalized Advantage Estimation (GAE) \\
+\large Implementation in \texttt{rollout\_buffer.py}}
+\author{PPO Super Mario Project}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+Generalized Advantage Estimation (GAE) is a technique introduced by Schulman et al. (2016) that provides a balance between bias and variance when estimating the advantage function in policy gradient methods. It is a key component of the Proximal Policy Optimization (PPO) algorithm.
+
+\section{Background: The Advantage Function}
+
+The \textbf{advantage function} $A^\pi(s_t, a_t)$ measures how much better an action $a_t$ is compared to the average action under policy $\pi$ in state $s_t$:
+
+\begin{equation}
+A^\pi(s_t, a_t) = Q^\pi(s_t, a_t) - V^\pi(s_t)
+\end{equation}
+
+where:
+\begin{itemize}
+    \item $Q^\pi(s_t, a_t)$ is the action-value function (expected return after taking action $a_t$ in state $s_t$)
+    \item $V^\pi(s_t)$ is the state-value function (expected return from state $s_t$)
+\end{itemize}
+
+\section{Temporal Difference Residual}
+
+The \textbf{TD residual} $\delta_t$ is the one-step advantage estimate:
+
+\begin{equation}
+\delta_t = r_t + \gamma V(s_{t+1}) - V(s_t)
+\end{equation}
+
+where:
+\begin{itemize}
+    \item $r_t$ is the reward received at time $t$
+    \item $\gamma \in [0, 1]$ is the discount factor
+    \item $V(s_t)$ is the estimated value of state $s_t$
+\end{itemize}
+
+The TD residual has \textbf{low variance} but \textbf{high bias} because it only looks one step ahead.
+
+\section{GAE Formula}
+
+GAE computes a weighted average of $k$-step advantage estimates. The $k$-step advantage estimate is:
+
+\begin{equation}
+\hat{A}_t^{(k)} = \sum_{l=0}^{k-1} \gamma^l \delta_{t+l}
+\end{equation}
+
+GAE introduces parameter $\lambda \in [0, 1]$ to blend these estimates:
+
+\begin{equation}
+\boxed{\hat{A}_t^{\text{GAE}(\gamma, \lambda)} = \sum_{l=0}^{\infty} (\gamma \lambda)^l \delta_{t+l}}
+\end{equation}
+
+\subsection{Special Cases}
+
+\begin{itemize}
+    \item $\lambda = 0$: $\hat{A}_t = \delta_t$ (one-step TD, high bias, low variance)
+    \item $\lambda = 1$: $\hat{A}_t = \sum_{l=0}^{\infty} \gamma^l \delta_{t+l} = R_t - V(s_t)$ (Monte Carlo, low bias, high variance)
+\end{itemize}
+
+\section{Recursive Formulation}
+
+The infinite sum can be computed efficiently using a \textbf{backward recursion}:
+
+\begin{equation}
+\boxed{\hat{A}_t = \delta_t + \gamma \lambda \cdot (1 - d_{t+1}) \cdot \hat{A}_{t+1}}
+\end{equation}
+
+where $d_t \in \{0, 1\}$ indicates whether the episode terminated at step $t$.
+
+The term $(1 - d_{t+1})$ ensures that advantages don't propagate across episode boundaries.
+
+\section{Implementation}
+
+The \texttt{compute\_gae} method in \texttt{rollout\_buffer.py}:
+
+\begin{lstlisting}
+def compute_gae(
+    self,
+    last_value: Tensor,  # V(s_T) for bootstrap
+    gamma: float,        # discount factor
+    lam: float,          # GAE lambda
+) -> None:
+    adv = torch.zeros(self.n_envs, device=self.device)
+
+    for t in reversed(range(self.steps)):
+        nonterminal = 1.0 - self.dones[t]
+        next_value = last_value if t == self.steps - 1 else self.values[t + 1]
+
+        # TD residual: delta_t = r_t + gamma * V(s_{t+1}) - V(s_t)
+        delta = self.rewards[t] + gamma * next_value * nonterminal - self.values[t]
+
+        # GAE recursion: A_t = delta_t + gamma * lambda * (1-d) * A_{t+1}
+        adv = delta + gamma * lam * nonterminal * adv
+        self.advantages[t] = adv
+
+    # Returns for value function training
+    self.returns = self.advantages + self.values
+\end{lstlisting}
+
+\section{Worked Example}
+
+Consider a simple rollout with $T=4$ steps, $\gamma=0.99$, $\lambda=0.95$:
+
+\begin{center}
+\begin{tabular}{ccccc}
+\toprule
+$t$ & $r_t$ & $V(s_t)$ & $d_t$ & $V(s_{t+1})$ \\
+\midrule
+0 & 1.0 & 5.0 & 0 & 6.0 \\
+1 & 2.0 & 6.0 & 0 & 7.0 \\
+2 & 0.0 & 7.0 & 0 & 4.0 \\
+3 & 10.0 & 4.0 & 1 & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Step 1: Compute TD Residuals}
+
+\begin{align}
+\delta_3 &= r_3 + \gamma \cdot V(s_4) \cdot (1-d_3) - V(s_3) = 10.0 + 0.99 \cdot 0 \cdot 0 - 4.0 = 6.0 \\
+\delta_2 &= r_2 + \gamma \cdot V(s_3) \cdot (1-d_2) - V(s_2) = 0.0 + 0.99 \cdot 4.0 \cdot 1 - 7.0 = -3.04 \\
+\delta_1 &= r_1 + \gamma \cdot V(s_2) \cdot (1-d_1) - V(s_1) = 2.0 + 0.99 \cdot 7.0 \cdot 1 - 6.0 = 2.93 \\
+\delta_0 &= r_0 + \gamma \cdot V(s_1) \cdot (1-d_0) - V(s_0) = 1.0 + 0.99 \cdot 6.0 \cdot 1 - 5.0 = 1.94
+\end{align}
+
+\subsection{Step 2: Backward GAE Recursion}
+
+Starting from $t=3$ and working backward:
+
+\begin{align}
+\hat{A}_3 &= \delta_3 = 6.0 \\[1em]
+\hat{A}_2 &= \delta_2 + \gamma \lambda (1-d_3) \hat{A}_3 \\
+          &= -3.04 + 0.99 \cdot 0.95 \cdot 0 \cdot 6.0 = -3.04 \\[1em]
+\hat{A}_1 &= \delta_1 + \gamma \lambda (1-d_2) \hat{A}_2 \\
+          &= 2.93 + 0.99 \cdot 0.95 \cdot 1 \cdot (-3.04) = 0.07 \\[1em]
+\hat{A}_0 &= \delta_0 + \gamma \lambda (1-d_1) \hat{A}_1 \\
+          &= 1.94 + 0.99 \cdot 0.95 \cdot 1 \cdot 0.07 = 2.00
+\end{align}
+
+\subsection{Step 3: Compute Returns}
+
+Returns are used for training the value function:
+
+\begin{equation}
+\text{returns}_t = \hat{A}_t + V(s_t)
+\end{equation}
+
+\begin{center}
+\begin{tabular}{cccc}
+\toprule
+$t$ & $\hat{A}_t$ & $V(s_t)$ & $\text{returns}_t$ \\
+\midrule
+0 & 2.00 & 5.0 & 7.00 \\
+1 & 0.07 & 6.0 & 6.07 \\
+2 & -3.04 & 7.0 & 3.96 \\
+3 & 6.00 & 4.0 & 10.00 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Interpretation}
+
+\begin{itemize}
+    \item $\hat{A}_3 = 6.0$: Getting reward 10 when expecting 4 is much better than average
+    \item $\hat{A}_2 = -3.04$: Getting reward 0 and transitioning to low-value state is worse than expected
+    \item $\hat{A}_1 = 0.07$: Nearly neutral, bad future ($\hat{A}_2$) cancels good immediate TD
+    \item $\hat{A}_0 = 2.00$: Good action, the poor $\hat{A}_1$ doesn't propagate much due to discounting
+\end{itemize}
+
+\section{Why GAE Works}
+
+The key insight is that $\gamma\lambda$ controls the effective horizon:
+\begin{itemize}
+    \item Small $\lambda$ (e.g., 0.0): Only look at immediate TD residual. Fast learning but biased.
+    \item Large $\lambda$ (e.g., 1.0): Consider full trajectory. Unbiased but high variance.
+    \item Typical $\lambda$ (e.g., 0.95): Balance---recent rewards matter more, but future is considered.
+\end{itemize}
+
+\section{References}
+
+\begin{enumerate}
+    \item Schulman, J., Moritz, P., Levine, S., Jordan, M., \& Abbeel, P. (2016). High-Dimensional Continuous Control Using Generalized Advantage Estimation. \textit{ICLR 2016}.
+    \item Schulman, J., Wolski, F., Dhariwal, P., Radford, A., \& Klimov, O. (2017). Proximal Policy Optimization Algorithms. \textit{arXiv:1707.06347}.
+\end{enumerate}
+
+\end{document}

@@ -1,7 +1,51 @@
 import gym
 import gym_super_mario_bros
+import numpy as np
 from gym_super_mario_bros.actions import COMPLEX_MOVEMENT
 from nes_py.wrappers import JoypadSpace
+
+
+class GrayScaleResize(gym.ObservationWrapper):
+    """Convert RGB to grayscale and resize to 84x84."""
+
+    def __init__(self, env):
+        super().__init__(env)
+        self.observation_space = gym.spaces.Box(
+            low=0, high=255, shape=(84, 84), dtype=np.uint8
+        )
+
+    def observation(self, obs):
+        # RGB to grayscale using standard luminance weights
+        gray = np.dot(obs[..., :3], [0.2989, 0.5870, 0.1140]).astype(np.uint8)
+        # Resize using simple slicing (nearest neighbor) - fast and good enough
+        # Original is 240x256, resize to 84x84
+        h, w = gray.shape
+        resized = gray[::h // 84, ::w // 84][:84, :84]
+        return resized
+
+
+class FrameStack(gym.Wrapper):
+    """Stack the last n frames as observation."""
+
+    def __init__(self, env, n_frames: int = 4):
+        super().__init__(env)
+        self.n_frames = n_frames
+        self.frames = np.zeros((n_frames, 84, 84), dtype=np.uint8)
+        self.observation_space = gym.spaces.Box(
+            low=0, high=255, shape=(n_frames, 84, 84), dtype=np.uint8
+        )
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        for i in range(self.n_frames):
+            self.frames[i] = obs
+        return self.frames.copy(), info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self.frames = np.roll(self.frames, shift=-1, axis=0)
+        self.frames[-1] = obs
+        return self.frames.copy(), reward, terminated, truncated, info
 
 
 class ActionRepeat(gym.Wrapper):
@@ -28,6 +72,8 @@ def make_env(render: bool = True, action_repeat: int = 4):
     )
     env = JoypadSpace(env, COMPLEX_MOVEMENT)
     env = ActionRepeat(env, repeat=action_repeat)
+    env = GrayScaleResize(env)
+    env = FrameStack(env, n_frames=4)
     return env
 
 

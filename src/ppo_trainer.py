@@ -9,8 +9,7 @@ import torch
 import torch.nn as nn
 
 from src.actor_critic import ActorCriticCNN
-from src.frame_stack import FrameStack4
-from src.gym_env import make_env, make_vec_env
+from src.gym_env import make_vec_env
 from src.rollout_buffer import RolloutBuffer
 
 if TYPE_CHECKING:
@@ -37,21 +36,19 @@ class PPOHyperParams:
     intrinsic_bonus: float = 0.02
     checkpoint_freq: int = 200_000
     log_freq: int = 10  # episodes
+    render: bool = False
+    seed: int = 0
 
 
 class PPOTrainer:
-    def __init__(self, hp: PPOHyperParams, render: bool = False, seed: int = 0):
+    def __init__(self, hp: PPOHyperParams):
         self.hp = hp
-        self.render = render
-        self.seed = seed
-        self.n_envs = hp.n_envs
 
         # Will be initialized in setup
         self.device: torch.device = None  # type: ignore[assignment]
         self.env = None
         self.model: ActorCriticCNN = None  # type: ignore[assignment]
         self.optimizer: torch.optim.Adam = None  # type: ignore[assignment]
-        self.stacker: FrameStack4 = None  # type: ignore[assignment]
         self.buffer: RolloutBuffer = None  # type: ignore[assignment]
 
         # Training state
@@ -74,8 +71,8 @@ class PPOTrainer:
 
     def _setup_seed(self) -> None:
         """Set random seeds for reproducibility."""
-        np.random.seed(self.seed)
-        torch.manual_seed(self.seed)
+        np.random.seed(self.hp.seed)
+        torch.manual_seed(self.hp.seed)
 
     def _setup_device(self) -> torch.device:
         """Select the best available device (MPS > CUDA > CPU)."""
@@ -105,56 +102,45 @@ class PPOTrainer:
         )
 
     def _setup_environment(self):
-        """Initialize the Mario environment and frame stacker."""
-        if self.n_envs == 1:
-            env = make_env(render=self.render)
-        else:
-            env = make_vec_env(n_envs=self.n_envs, render=self.render)
-        stacker = FrameStack4(device=self.device, n_envs=self.n_envs)
-        return env, stacker
+        """Initialize the Mario environment."""
+        return make_vec_env(n_envs=self.hp.n_envs, render=self.hp.render)
 
     def _setup_buffer(self, obs_shape: tuple) -> RolloutBuffer:
         """Create the rollout buffer for storing experiences."""
         return RolloutBuffer(
             steps=self.hp.rollout_steps,
-            n_envs=self.n_envs,
+            n_envs=self.hp.n_envs,
             obs_shape=obs_shape,
             device=self.device,
         )
+
+    def _obs_to_tensor(self, obs_np: np.ndarray) -> "Float[Tensor, 'n_envs 4 84 84']":
+        """Convert numpy observation to normalized tensor on device."""
+        return torch.from_numpy(obs_np).to(device=self.device, dtype=torch.float32) / 255.0
 
     def setup(self) -> None:
         """Initialize all training components."""
         self._setup_seed()
         self.device = self._setup_device()
-        self.env, self.stacker = self._setup_environment()
+        self.env = self._setup_environment()
 
-        # Get action space (handle both single and vectorized envs)
-        if self.n_envs == 1:
-            n_actions = self.env.action_space.n
-        else:
-            n_actions = self.env.single_action_space.n
+        n_actions = self.env.single_action_space.n
 
         self.model = self._setup_model(n_actions)
         self.optimizer = self._setup_optimizer()
 
         # Initial environment reset
         obs_np, infos = self.env.reset()
-        if self.n_envs == 1:
-            # Wrap single env outputs to match vectorized format
-            obs_np = obs_np[np.newaxis, ...]
-            infos = [infos]
-        else:
-            # Convert vectorized env info dict to list of dicts
-            infos = self._infos_to_list(infos)
+        infos = self._infos_to_list(infos)
 
-        self.obs = self.stacker.reset(obs_np)  # (n_envs, 4, 84, 84)
+        self.obs = self._obs_to_tensor(obs_np)  # (n_envs, 4, 84, 84)
 
         # Initialize per-environment tracking arrays
-        self.episode_returns = np.zeros(self.n_envs, dtype=np.float32)
-        self.episode_lens = np.zeros(self.n_envs, dtype=np.int32)
+        self.episode_returns = np.zeros(self.hp.n_envs, dtype=np.float32)
+        self.episode_lens = np.zeros(self.hp.n_envs, dtype=np.int32)
         self.best_x_pos = np.array([self._get_x_pos(info) for info in infos], dtype=np.int32)
         self.last_x_pos = self.best_x_pos.copy()
-        self.last_progress_step = np.zeros(self.n_envs, dtype=np.int32)
+        self.last_progress_step = np.zeros(self.hp.n_envs, dtype=np.int32)
 
         # Buffer uses single-env obs shape
         single_obs_shape = self.obs.shape[1:]  # (4, 84, 84)
@@ -186,7 +172,7 @@ class PPOTrainer:
         """Convert vectorized env info dict to list of dicts."""
         # Vectorized envs return {"key": [val1, val2, ...], ...}
         # Convert to [{key: val1}, {key: val2}, ...]
-        info_list = [{} for _ in range(self.n_envs)]
+        info_list = [{} for _ in range(self.hp.n_envs)]
         for key, values in infos_dict.items():
             # Handle special keys that contain nested info dicts
             if key in ("final_info", "final_observation", "_final_info", "_final_observation"):
@@ -200,7 +186,7 @@ class PPOTrainer:
 
     def _step_envs(self, actions: np.ndarray):
         """Step all environments with given actions (vectorized)."""
-        if self.n_envs == 1:
+        if self.hp.n_envs == 1:
             next_obs_np, ext_reward, terminated, truncated, info = self.env.step(actions[0])
             next_obs_np = next_obs_np[np.newaxis, ...]
             ext_rewards = np.array([ext_reward], dtype=np.float32)
@@ -243,41 +229,26 @@ class PPOTrainer:
 
         return dones, ext_rewards
 
-    def _handle_episode_ends(self, dones: np.ndarray, infos: list, next_obs_np: np.ndarray) -> np.ndarray:
+    def _handle_episode_ends(self, dones: np.ndarray, infos: list) -> None:
         """Handle episode endings for environments that are done (vectorized)."""
-        for i in range(self.n_envs):
+        for i in range(self.hp.n_envs):
             if dones[i]:
                 self.episode_count += 1
 
                 if self.episode_count % self.hp.log_freq == 0:
                     self._log_episode(i, infos[i])
 
-                if self.n_envs == 1:
-                    # Single env: must manually reset env and frame stack
-                    reset_obs_np, reset_info = self.env.reset()
-                    next_obs_np[i] = reset_obs_np
-                    self.stacker.reset_single(i, reset_obs_np)
-                    reset_x_pos = self._get_x_pos(reset_info)
-                else:
-                    # Vectorized envs auto-reset, next_obs_np already contains reset obs
-                    # Reset the frame stack for this env with the auto-reset observation
-                    self.stacker.reset_single(i, next_obs_np[i])
-                    # Get x_pos from final_info if available (vectorized env stores it there)
-                    final_info = infos[i].get("final_info", infos[i])
-                    reset_x_pos = 0 if infos[i].get("final_info") else self._get_x_pos(final_info)
-
-                self.last_x_pos[i] = reset_x_pos
+                # Vectorized envs auto-reset; FrameStack wrapper handles frame stack reset
+                self.last_x_pos[i] = 0
                 self.last_progress_step[i] = self.global_step
                 self.episode_returns[i] = 0.0
                 self.episode_lens[i] = 0
-                self.best_x_pos[i] = reset_x_pos
-
-        return next_obs_np
+                self.best_x_pos[i] = 0
 
     def _log_episode(self, env_idx: int, info: dict[str, Any]) -> None:
         """Print episode statistics."""
         elapsed = time.time() - self.start_time
-        fps = int(self.global_step * self.n_envs / max(1e-6, elapsed))
+        fps = int(self.global_step * self.hp.n_envs / max(1e-6, elapsed))
 
         # Get final info from vectorized env if available
         final_info = info.get("final_info", info)
@@ -316,12 +287,12 @@ class PPOTrainer:
                 value=values,
             )
 
-            # Handle episode endings and update observations
+            # Handle episode endings (reset tracking variables)
             if dones.any():
-                next_obs_np = self._handle_episode_ends(dones, infos, next_obs_np)
+                self._handle_episode_ends(dones, infos)
 
             # Update observations for all envs
-            self.obs = self.stacker.step(next_obs_np)
+            self.obs = self._obs_to_tensor(next_obs_np)
 
             if self.global_step >= self.hp.total_timesteps:
                 break
@@ -452,7 +423,7 @@ class PPOTrainer:
 
     def _should_checkpoint(self) -> bool:
         """Check if it's time to save a checkpoint."""
-        batch_size = self.hp.rollout_steps * self.n_envs
+        batch_size = self.hp.rollout_steps * self.hp.n_envs
         return self.global_step % self.hp.checkpoint_freq < batch_size
 
     # -------------------------------------------------------------------------
@@ -461,8 +432,8 @@ class PPOTrainer:
 
     def train(self) -> None:
         self.setup()
-        batch_size = self.hp.rollout_steps * self.n_envs
-        print(f"Training with {self.n_envs} parallel environments, batch_size={batch_size}")
+        batch_size = self.hp.rollout_steps * self.hp.n_envs
+        print(f"Training with {self.hp.n_envs} parallel environments, batch_size={batch_size}")
 
         while self.global_step < self.hp.total_timesteps:
             print(f"Global Step {self.global_step + 1}/{self.hp.total_timesteps}")

@@ -57,7 +57,7 @@ class RolloutBuffer:
     ) -> None:
         """Add a batch of transitions for all environments."""
         i = self.ptr
-        self.obs[i].copy_(obs)
+        self.obs[i] = obs
         self.actions[i] = action
         self.logp[i] = logp
         self.rewards[i] = reward
