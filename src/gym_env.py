@@ -63,6 +63,26 @@ class ActionRepeat(gym.Wrapper):
     return obs, total_reward, terminated, truncated, info
 
 
+class SingleLife(gym.Wrapper):
+  def __init__(self, env):
+    super().__init__(env)
+    self._prev_lives = None
+
+  def reset(self, **kwargs):
+    obs, info = self.env.reset(**kwargs)
+    self._prev_lives = info.get("life", None)
+    return obs, info
+
+  def step(self, action):
+    obs, reward, terminated, truncated, info = self.env.step(action)
+    lives = info.get("life", None)
+    if self._prev_lives is not None and lives is not None and lives < self._prev_lives:
+      terminated = True
+      reward = -15
+    self._prev_lives = lives
+    return obs, reward, terminated, truncated, info
+
+
 def make_env(render: bool = True, action_repeat: int = 4):
   env = gym_super_mario_bros.make(
     id="SuperMarioBros-v3",
@@ -70,6 +90,7 @@ def make_env(render: bool = True, action_repeat: int = 4):
     apply_api_compatibility=True,
   )
   env = JoypadSpace(env, COMPLEX_MOVEMENT)
+  env = SingleLife(env)
   env = ActionRepeat(env, repeat=action_repeat)
   env = GrayScaleResize(env)
   env = FrameStack(env, n_frames=4)
@@ -91,4 +112,4 @@ def make_vec_env(n_envs: int, render: bool = False, action_repeat: int = 4):
     make_env_fn(render=render if i == 0 else False, action_repeat=action_repeat)
     for i in range(n_envs)
   ]
-  return gym.vector.AsyncVectorEnv(env_fns, context="spawn")
+  return gym.vector.AsyncVectorEnv(env_fns, context="fork")

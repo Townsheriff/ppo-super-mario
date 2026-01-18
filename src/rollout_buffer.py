@@ -15,10 +15,10 @@ class RolloutBuffer:
   def __init__(self, steps: int, n_envs: int, obs_shape: tuple, device: torch.device):
     self.steps = steps
     self.n_envs = n_envs
+    self.obs_shape = obs_shape
     self.device = device
     self.total_size = steps * n_envs
 
-    # Storage: (steps, n_envs, ...) for obs, (steps, n_envs) for scalars
     self.obs: Float[Tensor, "steps n_envs *obs_shape"] = torch.zeros(
       (steps, n_envs, *obs_shape), device=device
     )
@@ -33,7 +33,14 @@ class RolloutBuffer:
     self.advantages: Float[Tensor, "steps n_envs"] = torch.zeros((steps, n_envs), device=device)
     self.returns: Float[Tensor, "steps n_envs"] = torch.zeros((steps, n_envs), device=device)
 
+    self.last_obs: Float[Tensor, "n_envs *obs_shape"] = torch.zeros(
+      (n_envs, *obs_shape), device=device
+    )
+
     self.ptr = 0
+
+    self.episode_returns: list[float] = []
+    self.episode_lens: list[int] = []
 
   def add(
     self,
@@ -106,5 +113,29 @@ class RolloutBuffer:
         values_flat[mb],
       )
 
+  def set_last_obs(self, obs: Float[Tensor, "n_envs *obs_shape"]) -> None:
+    self.last_obs.copy_(obs)
+
+  def record_episode(self, ep_return: float, ep_len: int) -> None:
+    self.episode_returns.append(ep_return)
+    self.episode_lens.append(ep_len)
+
+  def get_batch_stats(self) -> dict[str, float] | None:
+    if not self.episode_returns:
+      return None
+    returns = self.episode_returns
+    lens = self.episode_lens
+    return {
+      "n_episodes": len(returns),
+      "return_max": max(returns),
+      "return_min": min(returns),
+      "return_avg": sum(returns) / len(returns),
+      "len_max": max(lens),
+      "len_min": min(lens),
+      "len_avg": sum(lens) / len(lens),
+    }
+
   def reset(self) -> None:
     self.ptr = 0
+    self.episode_returns.clear()
+    self.episode_lens.clear()

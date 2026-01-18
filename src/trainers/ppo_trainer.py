@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -36,9 +36,9 @@ class PPOHyperParams:
   value_clip: bool = True
   intrinsic_bonus: float = 0.02
   checkpoint_freq: int = 100_000
-  log_freq: int = 10  # episodes
   render: bool = False
   seed: int = 0
+  adv_eps: float = 1e-8
 
 
 class PPOTrainer:
@@ -119,8 +119,7 @@ class PPOTrainer:
     """Convert numpy observation to normalized tensor on device."""
     return torch.from_numpy(obs_np).to(device=self.device, dtype=torch.float32) / 255.0
 
-  def setup(self) -> None:
-    """Initialize all training components."""
+  def _setup_core(self) -> None:
     self._setup_seed()
     self.device = self._setup_device()
     self.env = self._setup_environment()
@@ -142,11 +141,12 @@ class PPOTrainer:
     self.best_x_pos = np.array([self._get_x_pos(info) for info in infos], dtype=np.int32)
     self.last_x_pos = self.best_x_pos.copy()
     self.last_progress_step = np.zeros(self.hp.n_envs, dtype=np.int32)
-
-    # Buffer uses single-env obs shape
-    single_obs_shape = self.obs.shape[1:]  # (4, 84, 84)
-    self.buffer = self._setup_buffer(single_obs_shape)
     self.start_time = time.time()
+
+  def setup(self) -> None:
+    self._setup_core()
+    single_obs_shape = self.obs.shape[1:]
+    self.buffer = self._setup_buffer(single_obs_shape)
 
   # -------------------------------------------------------------------------
   # Environment Interaction
@@ -224,14 +224,15 @@ class PPOTrainer:
 
     return dones, ext_rewards
 
-  def _handle_episode_ends(self, dones: np.ndarray, infos: list) -> None:
+  def _handle_episode_ends(self, dones: np.ndarray, infos: list, buffer: RolloutBuffer | None = None) -> None:
     """Handle episode endings for environments that are done (vectorized)."""
+    buf = buffer or self.buffer
     for i in range(self.hp.n_envs):
       if dones[i]:
         self.episode_count += 1
 
-        if self.episode_count % self.hp.log_freq == 0:
-          self._log_episode(i, infos[i])
+        if buf is not None:
+          buf.record_episode(float(self.episode_returns[i]), int(self.episode_lens[i]))
 
         # Vectorized envs auto-reset; FrameStack wrapper handles frame stack reset
         self.last_x_pos[i] = 0
@@ -240,20 +241,22 @@ class PPOTrainer:
         self.episode_lens[i] = 0
         self.best_x_pos[i] = 0
 
-  def _log_episode(self, env_idx: int, info: dict[str, Any]) -> None:
-    """Print episode statistics."""
-    elapsed = time.time() - self.start_time
-    fps = int(self.global_step * self.hp.n_envs / max(1e-6, elapsed))
+  def _log_batch_stats(self) -> None:
+    """Print batch-level episode statistics."""
+    self._log_batch_stats_for(self.buffer)
 
-    # Get final info from vectorized env if available
-    final_info = info.get("final_info", info)
-    x_pos = final_info.get("x_pos", "N/A")
-    time_left = final_info.get("time", "N/A")
+  def _log_batch_stats_for(self, buffer: RolloutBuffer | None) -> None:
+    """Print batch-level episode statistics for a specific buffer."""
+    if buffer is None:
+      return
+    stats = buffer.get_batch_stats()
+    if stats is None:
+      return
 
     print(
-      f"[step {self.global_step}] ep_return(ext)={self.episode_returns[env_idx]:.2f} "
-      f"ep_len={self.episode_lens[env_idx]} fps={fps} x_pos={x_pos} time={time_left} "
-      f"best_x={self.best_x_pos[env_idx]}"
+      f"[batch stats] episodes={stats['n_episodes']:.0f} | "
+      f"return: max={stats['return_max']:.2f} min={stats['return_min']:.2f} avg={stats['return_avg']:.2f} | "
+      f"len: max={stats['len_max']:.0f} min={stats['len_min']:.0f} avg={stats['len_avg']:.1f}"
     )
 
   @TIMER.measure("PPOTrainer.collect_rollout", warmup=True)
@@ -439,6 +442,7 @@ class PPOTrainer:
 
       # Collect experiences
       self.collect_rollout()
+      self._log_batch_stats()
 
       # Prepare for update
       self.compute_advantages()
@@ -452,3 +456,4 @@ class PPOTrainer:
 
     self.env.close()
     self.save_final_policy()
+
