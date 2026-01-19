@@ -89,17 +89,25 @@ class StuckDetection(gym.Wrapper):
     self.stuck_window = stuck_window
     self.stuck_penalty = stuck_penalty
     self._last_x_pos = 0
+    self._last_stage = 0
     self._steps_since_progress = 0
 
   def reset(self, **kwargs):
     obs, info = self.env.reset(**kwargs)
     self._last_x_pos = info.get("x_pos", 0) or 0
+    self._last_stage = info.get("stage")
     self._steps_since_progress = 0
     return obs, info
 
   def step(self, action):
     obs, reward, terminated, truncated, info = self.env.step(action)
-    x_pos = info.get("x_pos", 0) or 0
+    x_pos = info.get("x_pos", 0)
+    stage = info.get("stage", 0)
+    
+    if self._last_stage != stage:
+      self._last_stage = stage
+      self._last_x_pos = x_pos
+      self._steps_since_progress = 0
 
     if x_pos > self._last_x_pos:
       self._last_x_pos = x_pos
