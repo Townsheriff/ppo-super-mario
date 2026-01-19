@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import queue
 import threading
-import numpy as np
+from typing import Optional
+
 import torch
 
-from src.trainers.ppo_trainer import PPOTrainer, PPOHyperParams
+from src.mlflow.tracker import PPOExperimentTracker
 from src.rollout_buffer import RolloutBuffer
+from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer
+
 
 class AsyncPPOTrainer(PPOTrainer):
 
-  def __init__(self, hp: PPOHyperParams):
-    super().__init__(hp)
+  def __init__(self, hp: PPOHyperParams, tracker: Optional[PPOExperimentTracker] = None):
+    super().__init__(hp, tracker)
 
     self._buffers: list[RolloutBuffer] = []
     self._ready_queue: queue.Queue[RolloutBuffer] = queue.Queue(maxsize=1)
@@ -92,21 +95,8 @@ class AsyncPPOTrainer(PPOTrainer):
     
     buffer.advantages = (buffer.advantages - adv_mean) / adv_std
 
-  def _update_policy_from(self, buffer: RolloutBuffer) -> None:
-    self.model.train()
-
-    for _ in range(self.hp.update_epochs):
-      approx_kls = []
-
-      for batch in buffer.get_batches(self.hp.minibatch_size):
-        mb_obs, mb_act, mb_logp, mb_adv, mb_ret, mb_val = batch
-        kl = self._update_minibatch(mb_obs, mb_act, mb_logp, mb_adv, mb_ret, mb_val)
-        approx_kls.append(kl)
-
-      mean_kl = float(np.mean(approx_kls)) if approx_kls else 0.0
-
-      if mean_kl > self.hp.target_kl:
-        break
+  def _update_policy_from(self, buffer: RolloutBuffer):
+    return self.update_policy(buffer)
 
   def _start_collector(self) -> None:
     self._stop_event.clear()
@@ -122,6 +112,11 @@ class AsyncPPOTrainer(PPOTrainer):
   def train(self) -> None:
     batch_size = self.hp.rollout_steps * self.hp.n_envs
     print(f"[Async] Training with {self.hp.n_envs} parallel envs, batch_size={batch_size}")
+
+    if self.tracker:
+      self.tracker.log_hyperparams(self.hp)
+      self.tracker.log_model_summary(self.model)
+      self.tracker.set_tag("trainer", "async")
 
     self._start_collector()
 
@@ -144,7 +139,14 @@ class AsyncPPOTrainer(PPOTrainer):
         self._log_batch_stats_for(buffer)
 
         self._compute_advantages_for(buffer)
-        self._update_policy_from(buffer)
+
+        ppo_metrics = self._update_policy_from(buffer)
+        eval_metrics = self.get_eval_metrics(buffer)
+
+        if self.tracker:
+          self.tracker.log_ppo_metrics(ppo_metrics, step=current_step)
+          if eval_metrics:
+            self.tracker.log_eval_metrics(eval_metrics, step=current_step)
 
         with self._step_lock:
           done = self.global_step >= self.hp.total_timesteps

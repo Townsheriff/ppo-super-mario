@@ -1,8 +1,13 @@
 import argparse
+import os
+
+from dotenv import load_dotenv
 
 from src.benchmark import TIMER
+from src.mlflow.tracker import PPOExperimentTracker
+from src.mlflow.config import MLflowConfig
+from src.trainers.ppo_async_trainer import AsyncPPOTrainer
 from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer
-from src.trainers.ppo_async_trainer import AsyncPPOTrainer, PPOHyperParams, PPOTrainer
 
 
 def parse_args() -> argparse.Namespace:
@@ -10,14 +15,37 @@ def parse_args() -> argparse.Namespace:
   parser.add_argument("--benchmark", action="store_true", help="Enable benchmarking")
   parser.add_argument("--steps", type=int, default=3_000_000, help="Total timesteps to train")
   parser.add_argument("--sync", dest="sync_mode", action="store_true", help="Disable async pipelined training")
+  parser.add_argument("--no-mlflow", dest="use_mlflow", action="store_false", help="Disable MLflow tracking")
+  parser.add_argument("--experiment", type=str, default="ppo-super-mario", help="MLflow experiment name")
+  parser.add_argument("--run-name", type=str, default=None, help="MLflow run name")
   return parser.parse_args()
 
 
 def train() -> None:
-  args = parse_args()
+  load_dotenv()
 
+  args = parse_args()
   hp = PPOHyperParams(total_timesteps=args.steps)
-  trainer = PPOTrainer(hp=hp) if args.sync_mode else AsyncPPOTrainer(hp=hp)
+
+  mlflow_config = MLflowConfig(
+    experiment_name=args.experiment,
+    run_name=args.run_name,
+    tracking_uri=os.getenv("MLFLOW_TRACKING_URI"),
+    log_metrics_interval=1,
+    log_system_metrics=True,
+    log_artifacts=True,
+  )
+
+  if args.use_mlflow:
+    with PPOExperimentTracker(mlflow_config) as tracker:
+      print(f"MLflow run URL: {tracker.run_url}")
+      _run_training(args, hp, tracker)
+  else:
+    _run_training(args, hp, None)
+
+
+def _run_training(args: argparse.Namespace, hp: PPOHyperParams, tracker) -> None:
+  trainer = PPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncPPOTrainer(hp=hp, tracker=tracker)
   trainer.setup()
 
   TIMER.configure(enabled=args.benchmark, device=trainer.device)

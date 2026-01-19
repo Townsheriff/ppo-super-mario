@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 import torch
@@ -11,6 +11,13 @@ import torch.nn as nn
 from src.actor_critic import ActorCriticCNN
 from src.benchmark import TIMER
 from src.gym_env import make_vec_env
+from src.mlflow.tracker import (
+  EvalMetrics,
+  PPOExperimentTracker,
+  PPOMetrics,
+  compute_explained_variance,
+  compute_grad_norm,
+)
 from src.rollout_buffer import RolloutBuffer
 
 if TYPE_CHECKING:
@@ -41,8 +48,9 @@ class PPOHyperParams:
 
 
 class PPOTrainer:
-  def __init__(self, hp: PPOHyperParams):
+  def __init__(self, hp: PPOHyperParams, tracker: Optional[PPOExperimentTracker] = None):
     self.hp = hp
+    self.tracker = tracker
 
     # Will be initialized in setup
     self.device: torch.device = None  # type: ignore[assignment]
@@ -200,6 +208,21 @@ class PPOTrainer:
       f"len: max={stats['len_max']:.0f} min={stats['len_min']:.0f} avg={stats['len_avg']:.1f}"
     )
 
+  def get_eval_metrics(self, buffer: Optional[RolloutBuffer] = None) -> Optional[EvalMetrics]:
+    """Compute evaluation metrics from episode returns in buffer."""
+    buf = buffer or self.buffer
+    if buf is None or not buf.episode_returns:
+      return None
+
+    returns = np.array(buf.episode_returns)
+    return EvalMetrics(
+      best_score=float(np.max(returns)),
+      avg_score=float(np.mean(returns)),
+      worst_score=float(np.min(returns)),
+      score_variance=float(np.var(returns)),
+      n_episodes=len(returns),
+    )
+
   @TIMER.measure("PPOTrainer.collect_rollout", warmup=True)
   def collect_rollout(self) -> None:
     """Collect a full rollout of experiences into the buffer (vectorized)."""
@@ -291,9 +314,8 @@ class PPOTrainer:
     mb_advantages: Float[Tensor, "mb"],
     mb_returns: Float[Tensor, "mb"],
     mb_old_values: Float[Tensor, "mb"],
-  ) -> float:
-    """Perform one gradient update on a minibatch. Returns approx KL."""
-    # Ensure consistent memory format
+  ) -> dict[str, float]:
+    """Perform one gradient update on a minibatch. Returns metrics dict."""
     if self.device.type in ("mps", "cuda"):
       mb_obs = mb_obs.contiguous(memory_format=torch.channels_last)
 
@@ -315,31 +337,59 @@ class PPOTrainer:
     # Gradient step
     self.optimizer.zero_grad(set_to_none=True)
     loss.backward()
+
+    grad_norm = compute_grad_norm(self.model.parameters())
+
     nn.utils.clip_grad_norm_(self.model.parameters(), self.hp.max_grad_norm)
     self.optimizer.step()
 
     # Compute approximate KL for early stopping
     with torch.no_grad():
       approx_kl = (mb_old_logp - new_logp).mean().clamp_min(0.0)
-    return float(approx_kl.item())
+      clip_fraction = ((ratio - 1.0).abs() > self.hp.clip_coef).float().mean()
+
+    return {
+      "policy_loss": float(policy_loss.item()),
+      "value_loss": float(value_loss.item()),
+      "entropy_loss": float(entropy_loss.item()),
+      "approx_kl": float(approx_kl.item()),
+      "clip_fraction": float(clip_fraction.item()),
+      "grad_norm": grad_norm,
+    }
 
   @TIMER.measure("PPOTrainer.update_policy", warmup=5)
-  def update_policy(self) -> None:
+  def update_policy(self, buffer: Optional[RolloutBuffer] = None) -> PPOMetrics:
     """Run PPO update epochs with early stopping on KL divergence."""
     self.model.train()
+    buf = buffer or self.buffer
+
+    all_metrics: list[dict[str, float]] = []
 
     for _ in range(self.hp.update_epochs):
-      approx_kls = []
+      epoch_kls = []
 
-      for batch in self.buffer.get_batches(self.hp.minibatch_size):
+      for batch in buf.get_batches(self.hp.minibatch_size):
         mb_obs, mb_act, mb_logp, mb_adv, mb_ret, mb_val = batch
-        kl = self._update_minibatch(mb_obs, mb_act, mb_logp, mb_adv, mb_ret, mb_val)
-        approx_kls.append(kl)
-
-      # Early stopping if KL divergence too large
-      mean_kl = float(np.mean(approx_kls)) if approx_kls else 0.0
+        metrics = self._update_minibatch(mb_obs, mb_act, mb_logp, mb_adv, mb_ret, mb_val)
+        all_metrics.append(metrics)
+        epoch_kls.append(metrics["approx_kl"])
+    
+      # Check if the average KL divergence for this epoch exceeds the threshold for early stopping.
+      mean_kl = float(np.mean(epoch_kls)) if epoch_kls else 0.0
       if mean_kl > self.hp.target_kl:
         break
+
+    explained_var = compute_explained_variance(buf.values, buf.returns)
+
+    return PPOMetrics(
+      policy_loss=float(np.mean([m["policy_loss"] for m in all_metrics])),
+      value_loss=float(np.mean([m["value_loss"] for m in all_metrics])),
+      entropy_loss=float(np.mean([m["entropy_loss"] for m in all_metrics])),
+      approx_kl=float(np.mean([m["approx_kl"] for m in all_metrics])),
+      clip_fraction=float(np.mean([m["clip_fraction"] for m in all_metrics])),
+      grad_norm=float(np.mean([m["grad_norm"] for m in all_metrics])),
+      explained_variance=explained_var,
+    )
 
   # -------------------------------------------------------------------------
   # Checkpointing
@@ -378,6 +428,11 @@ class PPOTrainer:
     batch_size = self.hp.rollout_steps * self.hp.n_envs
     print(f"Training with {self.hp.n_envs} parallel environments, batch_size={batch_size}")
 
+    if self.tracker:
+      self.tracker.log_hyperparams(self.hp)
+      self.tracker.log_model_summary(self.model)
+      self.tracker.set_tag("trainer", "sync")
+
     while self.global_step < self.hp.total_timesteps:
       print(f"Global Step {self.global_step + 1}/{self.hp.total_timesteps}")
 
@@ -388,10 +443,15 @@ class PPOTrainer:
       # Prepare for update
       self.compute_advantages()
 
-      # Update policy and value networks
-      self.update_policy()
+      ppo_metrics = self.update_policy()
+      eval_metrics = self.get_eval_metrics()
 
-      # Periodic checkpoint
+      if self.tracker:
+        self.tracker.log_ppo_metrics(ppo_metrics, step=self.global_step)
+
+        if eval_metrics:
+          self.tracker.log_eval_metrics(eval_metrics, step=self.global_step)
+
       if self._should_checkpoint():
         self.save_checkpoint()
 
