@@ -6,8 +6,8 @@ from dotenv import load_dotenv
 from src.benchmark import TIMER
 from src.mlflow.tracker import PPOExperimentTracker
 from src.mlflow.config import MLflowConfig
-from src.trainers.ppo_async_trainer import AsyncPPOTrainer
-from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer
+from src.trainers.ppo_async_trainer import AsyncPPOTrainer, AsyncTPPOTrainer
+from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer, TPPOTrainer
 
 
 def parse_args() -> argparse.Namespace:
@@ -18,6 +18,8 @@ def parse_args() -> argparse.Namespace:
   parser.add_argument("--no-mlflow", dest="use_mlflow", action="store_false", help="Disable MLflow tracking")
   parser.add_argument("--experiment", type=str, default="ppo-super-mario", help="MLflow experiment name")
   parser.add_argument("--run-name", type=str, default=None, help="MLflow run name")
+  parser.add_argument("--tppo", action="store_true", help="Use TPPO instead of PPO")
+  
   return parser.parse_args()
 
 
@@ -45,7 +47,10 @@ def train() -> None:
 
 
 def _run_training(args: argparse.Namespace, hp: PPOHyperParams, tracker) -> None:
-  trainer = PPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncPPOTrainer(hp=hp, tracker=tracker)
+  if args.tppo:
+    trainer = TPPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncTPPOTrainer(hp=hp, tracker=tracker)
+  else:
+    trainer = PPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncPPOTrainer(hp=hp, tracker=tracker)
   trainer.setup()
 
   TIMER.configure(enabled=args.benchmark, device=trainer.device)

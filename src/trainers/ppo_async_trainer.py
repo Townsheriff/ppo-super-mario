@@ -8,7 +8,7 @@ import torch
 
 from src.mlflow.tracker import PPOExperimentTracker
 from src.rollout_buffer import RolloutBuffer
-from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer
+from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer, TPPOMixin
 
 
 class AsyncPPOTrainer(PPOTrainer):
@@ -162,3 +162,7 @@ class AsyncPPOTrainer(PPOTrainer):
 
     self.env.close()
     self.save_final_policy()
+
+
+class AsyncTPPOTrainer(TPPOMixin, AsyncPPOTrainer):
+  pass

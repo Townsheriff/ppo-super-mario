@@ -45,6 +45,7 @@ class PPOHyperParams:
   render: bool = False
   seed: int = 0
   adv_eps: float = 1e-8
+  tppo_beta: float = 1.0
 
 
 class PPOTrainer:
@@ -285,9 +286,9 @@ class PPOTrainer:
     advantages: Float[Tensor, "mb"],
     ratio: Float[Tensor, "mb"],
   ) -> Float[Tensor, ""]:
-    """Compute clipped surrogate policy loss."""
+    eps = self.hp.clip_coef
     pg_loss1 = -advantages * ratio
-    pg_loss2 = -advantages * torch.clamp(ratio, 1.0 - self.hp.clip_coef, 1.0 + self.hp.clip_coef)
+    pg_loss2 = -advantages * torch.clamp(ratio, 1.0 - eps, 1.0 + eps)
     return torch.max(pg_loss1, pg_loss2).mean()
 
   def _compute_value_loss(
@@ -457,4 +458,31 @@ class PPOTrainer:
 
     self.env.close()
     self.save_final_policy()
+
+
+class TPPOMixin:
+  hp: PPOHyperParams
+
+  def _compute_policy_loss(
+    self,
+    advantages: Float[Tensor, "mb"],
+    ratio: Float[Tensor, "mb"],
+  ) -> Float[Tensor, ""]:
+    eps = self.hp.clip_coef
+    beta = self.hp.tppo_beta
+    abs_adv = advantages.abs()
+
+    in_region = (ratio - 1.0).abs() <= eps
+    above_region = ratio > (1.0 + eps)
+
+    obj_in = ratio * advantages
+    obj_above = (1.0 + eps) * advantages - beta * (ratio - (1.0 + eps)) * abs_adv
+    obj_below = (1.0 - eps) * advantages - beta * ((1.0 - eps) - ratio) * abs_adv
+
+    objective = torch.where(in_region, obj_in, torch.where(above_region, obj_above, obj_below))
+    return -objective.mean()
+
+
+class TPPOTrainer(TPPOMixin, PPOTrainer):
+  pass
 
