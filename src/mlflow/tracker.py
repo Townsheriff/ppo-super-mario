@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 import mlflow
@@ -78,7 +78,13 @@ class PPOExperimentTracker:
       "target_kl": hp.target_kl,
       "value_clip": hp.value_clip,
       "seed": hp.seed,
+      "am_enabled": hp.am.enabled,
     }
+    if hp.am.enabled:
+      params.update({f"am_{k}": v for k, v in asdict(hp.am).items() if k != "enabled"})
+      
+    opt_dict = asdict(hp.optimizer)
+    params.update({f"opt_{k}": v for k, v in opt_dict.items()})
     mlflow.log_params(params)
 
   def log_model_summary(self, model: nn.Module) -> None:

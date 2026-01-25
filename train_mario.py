@@ -6,20 +6,34 @@ from dotenv import load_dotenv
 from src.benchmark import TIMER
 from src.mlflow.tracker import PPOExperimentTracker
 from src.mlflow.config import MLflowConfig
-from src.trainers.ppo_async_trainer import AsyncPPOTrainer, AsyncTPPOTrainer
-from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer, TPPOTrainer
+from src.trainers.ppo_async_trainer import (
+  AsyncAMPPOTrainer,
+  AsyncAMTPPOTrainer,
+  AsyncPPOTrainer,
+  AsyncTPPOTrainer,
+)
+from src.advantage_modulator import AdamHyperParams, AMHyperParams, DynAGHyperParams
+from src.trainers.ppo_trainer import (
+  AMPPOTrainer,
+  AMTPPOTrainer,
+  PPOHyperParams,
+  PPOTrainer,
+  TPPOTrainer,
+)
 
 
 def parse_args() -> argparse.Namespace:
   parser = argparse.ArgumentParser()
   parser.add_argument("--benchmark", action="store_true", help="Enable benchmarking")
-  parser.add_argument("--steps", type=int, default=3_000_000, help="Total timesteps to train")
+  parser.add_argument("--steps", type=int, default=1_000_000, help="Total timesteps to train")
   parser.add_argument("--sync", dest="sync_mode", action="store_true", help="Disable async pipelined training")
   parser.add_argument("--no-mlflow", dest="use_mlflow", action="store_false", help="Disable MLflow tracking")
   parser.add_argument("--experiment", type=str, default="ppo-super-mario", help="MLflow experiment name")
   parser.add_argument("--run-name", type=str, default=None, help="MLflow run name")
   parser.add_argument("--tppo", action="store_true", help="Use TPPO instead of PPO")
-  
+  parser.add_argument("--amppo", action="store_true", help="Use AM-PPO advantage modulation")
+  parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "dynag"], help="Optimizer to use")
+
   return parser.parse_args()
 
 
@@ -27,7 +41,9 @@ def train() -> None:
   load_dotenv()
 
   args = parse_args()
-  hp = PPOHyperParams(total_timesteps=args.steps)
+  am_hp = AMHyperParams(enabled=args.amppo)
+  optimizer_hp = DynAGHyperParams() if args.optimizer == "dynag" else AdamHyperParams()
+  hp = PPOHyperParams(total_timesteps=args.steps, am=am_hp, optimizer=optimizer_hp)
 
   mlflow_config = MLflowConfig(
     experiment_name=args.experiment,
@@ -47,7 +63,11 @@ def train() -> None:
 
 
 def _run_training(args: argparse.Namespace, hp: PPOHyperParams, tracker) -> None:
-  if args.tppo:
+  if args.amppo and args.tppo:
+    trainer = AMTPPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncAMTPPOTrainer(hp=hp, tracker=tracker)
+  elif args.amppo:
+    trainer = AMPPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncAMPPOTrainer(hp=hp, tracker=tracker)
+  elif args.tppo:
     trainer = TPPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncTPPOTrainer(hp=hp, tracker=tracker)
   else:
     trainer = PPOTrainer(hp=hp, tracker=tracker) if args.sync_mode else AsyncPPOTrainer(hp=hp, tracker=tracker)

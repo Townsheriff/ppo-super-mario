@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
@@ -9,6 +9,15 @@ import torch
 import torch.nn as nn
 
 from src.actor_critic import ActorCriticCNN
+from src.advantage_modulator import (
+  AdamHyperParams,
+  AdvantageModulator,
+  AMHyperParams,
+  DynAGHyperParams,
+  OptimizerHyperParams,
+  default_am_hp,
+  default_optimizer_hp,
+)
 from src.benchmark import TIMER
 from src.gym_env import make_vec_env
 from src.mlflow.tracker import (
@@ -18,7 +27,9 @@ from src.mlflow.tracker import (
   compute_explained_variance,
   compute_grad_norm,
 )
+from src.optimizers.sgd import DynAG
 from src.rollout_buffer import RolloutBuffer
+from src.trainers.amppo_mixin import AMPPOMixin
 
 if TYPE_CHECKING:
   from jaxtyping import Float, Int64
@@ -47,6 +58,8 @@ class PPOHyperParams:
   seed: int = 0
   adv_eps: float = 1e-8
   tppo_beta: float = 1.0
+  am: AMHyperParams = field(default_factory=default_am_hp)
+  optimizer: OptimizerHyperParams = field(default_factory=default_optimizer_hp)
 
 
 class PPOTrainer:
@@ -58,7 +71,7 @@ class PPOTrainer:
     self.device: torch.device = None  # type: ignore[assignment]
     self.env = None
     self.model: ActorCriticCNN = None  # type: ignore[assignment]
-    self.optimizer: torch.optim.Adam = None  # type: ignore[assignment]
+    self.optimizer: torch.optim.Optimizer = None  # type: ignore[assignment]
     self.buffer: RolloutBuffer = None  # type: ignore[assignment]
 
     # Training state
@@ -95,13 +108,44 @@ class PPOTrainer:
     model = torch.compile(model)
     return model
 
-  def _setup_optimizer(self) -> torch.optim.Adam:
-    """Create Adam optimizer with PPO-recommended settings."""
-    return torch.optim.Adam(
-      self.model.parameters(),
-      lr=self.hp.lr,
-      eps=1e-5,
-    )
+  def _setup_optimizer(self) -> torch.optim.Optimizer:
+    """Create optimizer based on hyperparameter settings."""
+    opt = self.hp.optimizer
+
+    if isinstance(opt, DynAGHyperParams):
+      return DynAG(
+        self.model.parameters(),
+        lr=self.hp.lr,
+        momentum=opt.momentum,
+        weight_decay=opt.weight_decay,
+        k_val=opt.k_val,
+        hyper=dict(
+          tau=opt.tau,
+          p_star=opt.p_star,
+          beta=opt.beta,
+          eta=opt.eta,
+          rho=opt.rho,
+          eps=opt.eps,
+          alpha_min=opt.alpha_min,
+          alpha_max=opt.alpha_max,
+        ),
+        shrink=dict(
+          lambda_rms=opt.lambda_rms,
+          s_min=opt.s_min,
+          gamma=opt.gamma,
+          ema_beta=opt.ema_beta,
+          warmup_steps=opt.warmup_steps,
+        ),
+      )
+
+    if isinstance(opt, AdamHyperParams):
+      return torch.optim.Adam(
+        self.model.parameters(),
+        lr=self.hp.lr,
+        eps=opt.eps,
+      )
+
+    raise ValueError(f"Unknown optimizer: {opt}")
 
   def _setup_environment(self):
     """Initialize the Mario environment."""
@@ -502,4 +546,16 @@ class TPPOMixin:
 
 class TPPOTrainer(TPPOMixin, PPOTrainer):
   pass
+
+
+class AMPPOTrainer(AMPPOMixin, PPOTrainer):
+  def setup(self) -> None:
+    super().setup()
+    self._setup_am_modulator()
+
+
+class AMTPPOTrainer(AMPPOMixin, TPPOMixin, PPOTrainer):
+  def setup(self) -> None:
+    super().setup()
+    self._setup_am_modulator()
 

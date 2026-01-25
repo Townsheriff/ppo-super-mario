@@ -8,7 +8,12 @@ import torch
 
 from src.mlflow.tracker import PPOExperimentTracker
 from src.rollout_buffer import RolloutBuffer
-from src.trainers.ppo_trainer import PPOHyperParams, PPOTrainer, TPPOMixin
+from src.trainers.ppo_trainer import (
+  PPOHyperParams,
+  PPOTrainer,
+  TPPOMixin,
+)
+from src.trainers.amppo_mixin import AsyncAMPPOMixin
 
 
 class AsyncPPOTrainer(PPOTrainer):
@@ -167,3 +172,16 @@ class AsyncPPOTrainer(PPOTrainer):
 
 class AsyncTPPOTrainer(TPPOMixin, AsyncPPOTrainer):
   pass
+
+
+
+class AsyncAMPPOTrainer(AsyncAMPPOMixin, AsyncPPOTrainer):
+  def setup(self) -> None:
+    super().setup()
+    self._setup_am_modulator()
+
+
+class AsyncAMTPPOTrainer(AsyncAMPPOMixin, TPPOMixin, AsyncPPOTrainer):
+  def setup(self) -> None:
+    super().setup()
+    self._setup_am_modulator()
