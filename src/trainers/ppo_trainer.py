@@ -15,6 +15,7 @@ from src.mlflow.tracker import (
   EvalMetrics,
   PPOExperimentTracker,
   PPOMetrics,
+  SamplingMetrics,
   compute_explained_variance,
   compute_grad_norm,
 )
@@ -46,6 +47,7 @@ class PPOHyperParams:
   seed: int = 0
   adv_eps: float = 1e-8
   tppo_beta: float = 1.0
+  survival_sampling: bool = True  # Use survival-based step sampling vs random
 
 
 class PPOTrainer:
@@ -137,7 +139,7 @@ class PPOTrainer:
     self.episode_returns = np.zeros(self.hp.n_envs, dtype=np.float32)
     self.episode_lens = np.zeros(self.hp.n_envs, dtype=np.int32)
     self.start_time = time.time()
-
+    
   def setup(self) -> None:
     self._setup_core()
     single_obs_shape = self.obs.shape[1:]
@@ -229,11 +231,11 @@ class PPOTrainer:
     """Collect a full rollout of experiences into the buffer (vectorized)."""
     self.model.eval()
     self.buffer.reset()
+    self.env_steps_reached = []
 
     for _ in range(self.hp.rollout_steps):
       self.global_step += 1
 
-      # Get actions from policy for all envs
       with torch.no_grad():
         actions, logps, values = self.model.act(self.obs)
       actions_np = actions.cpu().numpy()
@@ -364,6 +366,11 @@ class PPOTrainer:
     self.model.train()
     buf = buffer or self.buffer
 
+    if self.hp.survival_sampling:
+      buf.init_sampled_rollout()
+    else:
+      buf.init_random_rollout()
+
     all_metrics: list[dict[str, float]] = []
 
     for _ in range(self.hp.update_epochs):
@@ -449,6 +456,19 @@ class PPOTrainer:
 
       if self.tracker:
         self.tracker.log_ppo_metrics(ppo_metrics, step=self.global_step)
+
+        if self.hp.survival_sampling:
+          metrics = self.buffer.get_sampling_metrics()
+          sampling_metrics = SamplingMetrics(
+            n_samples=int(metrics["n_samples"]),
+            n_transitions=int(metrics["n_transitions"]),
+            sampling_ratio=metrics["sampling_ratio"],
+            n_episodes=int(metrics["n_episodes"]),
+            episode_len_min=int(metrics["episode_len_min"]),
+            episode_len_max=int(metrics["episode_len_max"]),
+            episode_len_avg=metrics["episode_len_avg"],
+          )
+          self.tracker.log_sampling_metrics(sampling_metrics, step=self.global_step)
 
         if eval_metrics:
           self.tracker.log_eval_metrics(eval_metrics, step=self.global_step)
