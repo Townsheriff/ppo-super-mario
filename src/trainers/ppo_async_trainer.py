@@ -138,6 +138,7 @@ class AsyncPPOTrainer(PPOTrainer):
         print(f"[Async] Training on rollout at step {current_step}/{self.hp.total_timesteps}")
         self._log_batch_stats_for(buffer)
 
+        self._update_learning_rate()
         self._compute_advantages_for(buffer)
 
         ppo_metrics = self._update_policy_from(buffer)

@@ -27,20 +27,21 @@ if TYPE_CHECKING:
 
 @dataclass
 class PPOHyperParams:
-  total_timesteps: int = 3_000_000
+  total_timesteps: int = 1_000_000
   n_envs: int = 24  # Number of parallel environments (8 is PPO paper default for Atari)
   rollout_steps: int = 2048  # Steps per env per rollout (total batch = n_envs * rollout_steps)
   gamma: float = 0.99
   gae_lambda: float = 0.95
-  clip_coef: float = 0.1
-  ent_coef: float = 0.01
+  clip_coef: float = 0.2
+  ent_coef: float = 0
   vf_coef: float = 0.5
   max_grad_norm: float = 0.5
   lr: float = 2.5e-4
-  update_epochs: int = 16
+  update_epochs: int = 10
   minibatch_size: int = 256
   target_kl: float = 0.02
   value_clip: bool = True
+  anneal_lr: bool = True
   checkpoint_freq: int = 100_000
   render: bool = False
   seed: int = 0
@@ -381,6 +382,7 @@ class PPOTrainer:
         break
 
     explained_var = compute_explained_variance(buf.values, buf.returns)
+    current_lr = self.optimizer.param_groups[0]["lr"]
 
     return PPOMetrics(
       policy_loss=float(np.mean([m["policy_loss"] for m in all_metrics])),
@@ -390,6 +392,7 @@ class PPOTrainer:
       clip_fraction=float(np.mean([m["clip_fraction"] for m in all_metrics])),
       grad_norm=float(np.mean([m["grad_norm"] for m in all_metrics])),
       explained_variance=explained_var,
+      learning_rate=current_lr,
     )
 
   # -------------------------------------------------------------------------
@@ -421,6 +424,17 @@ class PPOTrainer:
     prev_step = self.global_step - self.hp.rollout_steps
     return prev_step // self.hp.checkpoint_freq < self.global_step // self.hp.checkpoint_freq
 
+  def _update_learning_rate(self) -> None:
+    """Linearly anneal learning rate from initial value to 0."""
+    if not self.hp.anneal_lr:
+      return
+
+    progress = self.global_step / self.hp.total_timesteps
+    new_lr = self.hp.lr * (1.0 - progress)
+
+    for param_group in self.optimizer.param_groups:
+      param_group["lr"] = new_lr
+
   # -------------------------------------------------------------------------
   # Main Training Loop
   # -------------------------------------------------------------------------
@@ -440,6 +454,9 @@ class PPOTrainer:
       # Collect experiences
       self.collect_rollout()
       self._log_batch_stats()
+
+      # Update learning rate
+      self._update_learning_rate()
 
       # Prepare for update
       self.compute_advantages()

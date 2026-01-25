@@ -24,6 +24,7 @@ class PPOMetrics:
   clip_fraction: float
   grad_norm: float
   explained_variance: float
+  learning_rate: float
 
 
 @dataclass
@@ -102,6 +103,7 @@ class PPOExperimentTracker:
       "ppo/clip_fraction": metrics.clip_fraction,
       "ppo/grad_norm": metrics.grad_norm,
       "ppo/explained_variance": metrics.explained_variance,
+      "ppo/learning_rate": metrics.learning_rate,
       "time/wallclock_seconds": wallclock,
       "time/sps": step / max(wallclock, 1e-6),
     }, step=step)

@@ -1,8 +1,11 @@
-import gym
+import gymnasium as gym
 import gym_super_mario_bros
 import numpy as np
+import shimmy
 from gym_super_mario_bros.actions import COMPLEX_MOVEMENT
 from nes_py.wrappers import JoypadSpace
+
+gym.register_envs(shimmy)
 
 
 class GrayScaleResize(gym.ObservationWrapper):
@@ -103,7 +106,7 @@ class StuckDetection(gym.Wrapper):
     obs, reward, terminated, truncated, info = self.env.step(action)
     x_pos = info.get("x_pos", 0)
     stage = info.get("stage", 0)
-    
+
     if self._last_stage != stage:
       self._last_stage = stage
       self._last_x_pos = x_pos
@@ -123,12 +126,15 @@ class StuckDetection(gym.Wrapper):
 
 
 def make_env(render: bool = True, action_repeat: int = 4):
-  env = gym_super_mario_bros.make(
-    id="SuperMarioBros-v3",
+  old_env = gym_super_mario_bros.make("SuperMarioBros-v3")
+  old_env = JoypadSpace(old_env, COMPLEX_MOVEMENT)
+
+  env = gym.make(
+    "GymV21Environment-v0",
+    env=old_env,
     render_mode="human" if render else None,
-    apply_api_compatibility=True,
   )
-  env = JoypadSpace(env, COMPLEX_MOVEMENT)
+
   env = SingleLife(env)
   env = StuckDetection(env)
   env = ActionRepeat(env, repeat=action_repeat)
