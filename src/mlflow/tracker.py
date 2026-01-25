@@ -35,6 +35,17 @@ class EvalMetrics:
   n_episodes: int
 
 
+@dataclass
+class SamplingMetrics:
+  n_samples: int
+  n_transitions: int
+  sampling_ratio: float
+  n_episodes: int
+  episode_len_min: int
+  episode_len_max: int
+  episode_len_avg: float
+
+
 class PPOExperimentTracker:
   def __init__(self, config: MLflowConfig):
     self.config = config
@@ -77,6 +88,7 @@ class PPOExperimentTracker:
       "target_kl": hp.target_kl,
       "value_clip": hp.value_clip,
       "seed": hp.seed,
+      "survival_sampling": hp.survival_sampling,
     }
     mlflow.log_params(params)
 
@@ -118,6 +130,17 @@ class PPOExperimentTracker:
       "eval/score_variance": metrics.score_variance,
       "eval/n_episodes": metrics.n_episodes,
       "eval/global_best_score": self.best_score,
+    }, step=step)
+
+  def log_sampling_metrics(self, metrics: SamplingMetrics, step: int) -> None:
+    mlflow.log_metrics({
+      "sampling/n_samples": metrics.n_samples,
+      "sampling/n_transitions": metrics.n_transitions,
+      "sampling/sampling_ratio": metrics.sampling_ratio,
+      "sampling/n_episodes": metrics.n_episodes,
+      "sampling/episode_len_min": metrics.episode_len_min,
+      "sampling/episode_len_max": metrics.episode_len_max,
+      "sampling/episode_len_avg": metrics.episode_len_avg,
     }, step=step)
 
   def log_metric(self, key: str, value: float, step: Optional[int] = None) -> None:

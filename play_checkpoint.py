@@ -22,7 +22,7 @@ def obs_to_tensor(obs_np: np.ndarray, device: torch.device) -> torch.Tensor:
 
 def main():
   ap = argparse.ArgumentParser()
-  ap.add_argument("--ckpt", type=str, default="ppo_mario_ckpt_step_300032.pt", help="path to .pt file")
+  ap.add_argument("--ckpt", type=str, default="ppo_mario_ckpt_step_1001520.pt", help="path to .pt file")
   ap.add_argument("--episodes", type=int, default=5)
   ap.add_argument("--mode", choices=["greedy", "sample"], default="greedy")
   ap.add_argument("--seed", type=int, default=0)
