@@ -2,6 +2,8 @@
 
 Train an agent to play Super Mario Bros using Proximal Policy Optimization (PPO).
 
+<video src="videos/episode_1.mp4" controls width="480"></video>
+
 ## Setup
 
 ```bash
@@ -9,22 +11,26 @@ uv sync
 cp env.example .env
 ```
 
-Configure `.env` with your MLflow credentials.
+Configure `.env` with your MLflow credentials (optional).
 
-## Training
+## Train
 
 ```bash
-# Async training with MLflow (default)
 uv run python train_mario.py
 
-# Sync training
-uv run python train_mario.py --sync
+# Options
+uv run python train_mario.py --sync        # Sync training (slower)
+uv run python train_mario.py --no-mlflow   # Disable MLflow
+uv run python train_mario.py --steps 1000000
+```
 
-# Disable MLflow
-uv run python train_mario.py --no-mlflow
+## Play
 
-# Custom experiment name
-uv run python train_mario.py --experiment my-experiment --run-name run-1
+```bash
+uv run python play_checkpoint.py --ckpt ppo_mario_ckpt_step_901160.pt
+
+# Record video
+uv run python play_checkpoint.py --ckpt ppo_mario_ckpt_step_901160.pt --record videos/
 ```
 
 ## MLflow Metrics
@@ -43,24 +49,10 @@ uv run python train_mario.py --experiment my-experiment --run-name run-1
 
 | Metric | Description |
 |--------|-------------|
-| `ppo/policy_loss` | Clipped surrogate objective loss. Lower values indicate the policy update is improving expected returns. |
-| `ppo/value_loss` | MSE between predicted and actual returns. Lower values mean better value estimation. |
-| `ppo/entropy_loss` | Entropy of the policy distribution. Higher values encourage exploration. |
-| `ppo/approx_kl` | Approximate KL divergence between old and new policy. Used for early stopping to prevent destructive updates. |
-| `ppo/clip_fraction` | Fraction of samples where the ratio was clipped. High values indicate the policy is changing rapidly. |
-| `ppo/grad_norm` | L2 norm of gradients before clipping. Monitors training stability. |
-| `ppo/explained_variance` | How well the value function predicts returns (1.0 = perfect, 0.0 = baseline). |
-
-### Time Metrics
-
-| Metric | Description |
-|--------|-------------|
-| `time/wallclock_seconds` | Total training time elapsed |
-| `time/sps` | Steps per second (throughput) |
-
-## Play Trained Agent
-
-```bash
-uv run python play_checkpoint.py --checkpoint ppo_mario_ckpt_step_901222.pt
-```
-
+| `ppo/policy_loss` | Clipped surrogate objective loss |
+| `ppo/value_loss` | MSE between predicted and actual returns |
+| `ppo/entropy_loss` | Entropy of the policy distribution |
+| `ppo/approx_kl` | Approximate KL divergence between old and new policy |
+| `ppo/clip_fraction` | Fraction of samples where the ratio was clipped |
+| `ppo/grad_norm` | L2 norm of gradients before clipping |
+| `ppo/explained_variance` | How well the value function predicts returns (1.0 = perfect) |

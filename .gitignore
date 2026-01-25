@@ -12,4 +12,5 @@ wheels/
 # Checkpoints
 *.pt
 .env
-videos
+videos/*
+!videos/episode_1.mp4
