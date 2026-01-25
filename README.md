@@ -2,7 +2,7 @@
 
 Train an agent to play Super Mario Bros using Proximal Policy Optimization (PPO).
 
-https://github.com/zumvie/ppo-super-mario/raw/master/videos/episode_1.mp4
+https://github.com/Townsheriff/ppo-super-mario/raw/master/videos/episode_1.mp4
 
 ## Setup
 
