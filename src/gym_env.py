@@ -7,6 +7,13 @@ from nes_py.wrappers import JoypadSpace
 
 gym.register_envs(shimmy)
 
+GAME_ENV_IDS: dict[str, str] = {
+  "mario": "SuperMarioBros-v3",
+  "mario2": "SuperMarioBros2-v3",
+}
+
+DEFAULT_GAME: str = "mario"
+
 
 class GrayScaleResize(gym.ObservationWrapper):
   """Convert RGB to grayscale and resize to 84x84."""
@@ -125,8 +132,20 @@ class StuckDetection(gym.Wrapper):
     return obs, reward, terminated, truncated, info
 
 
-def make_env(render: bool = True, action_repeat: int = 4):
-  old_env = gym_super_mario_bros.make("SuperMarioBros-v3")
+def available_games() -> list[str]:
+  return list(GAME_ENV_IDS.keys())
+
+
+def game_env_id(game: str) -> str:
+  env_id = GAME_ENV_IDS.get(game)
+  if env_id is None:
+    game_names = ", ".join(available_games())
+    raise ValueError(f"Unsupported game '{game}'. Expected one of: {game_names}")
+  return env_id
+
+
+def make_env(render: bool = True, action_repeat: int = 4, game: str = DEFAULT_GAME):
+  old_env = gym_super_mario_bros.make(game_env_id(game))
   old_env = JoypadSpace(old_env, COMPLEX_MOVEMENT)
 
   env = gym.make(
@@ -143,19 +162,28 @@ def make_env(render: bool = True, action_repeat: int = 4):
   return env
 
 
-def make_env_fn(render: bool = False, action_repeat: int = 4):
+def make_env_fn(render: bool = False, action_repeat: int = 4, game: str = DEFAULT_GAME):
   """Return a callable that creates a new environment instance."""
 
   def _thunk():
-    return make_env(render=render, action_repeat=action_repeat)
+    return make_env(render=render, action_repeat=action_repeat, game=game)
 
   return _thunk
 
 
-def make_vec_env(n_envs: int, render: bool = False, action_repeat: int = 4):
+def make_vec_env(
+  n_envs: int,
+  render: bool = False,
+  action_repeat: int = 4,
+  game: str = DEFAULT_GAME,
+):
   """Create vectorized environments running in parallel subprocesses."""
   env_fns = [
-    make_env_fn(render=render if i == 0 else False, action_repeat=action_repeat)
+    make_env_fn(
+      render=render if i == 0 else False,
+      action_repeat=action_repeat,
+      game=game,
+    )
     for i in range(n_envs)
   ]
   return gym.vector.AsyncVectorEnv(env_fns, context="fork")

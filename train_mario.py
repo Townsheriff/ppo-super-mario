@@ -4,6 +4,7 @@ import os
 from dotenv import load_dotenv
 
 from src.benchmark import TIMER
+from src.gym_env import DEFAULT_GAME, available_games
 from src.mlflow.tracker import PPOExperimentTracker
 from src.mlflow.config import MLflowConfig
 from src.trainers.ppo_async_trainer import (
@@ -33,6 +34,13 @@ def parse_args() -> argparse.Namespace:
   parser.add_argument("--tppo", action="store_true", help="Use TPPO instead of PPO")
   parser.add_argument("--amppo", action="store_true", help="Use AM-PPO advantage modulation")
   parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "dynag"], help="Optimizer to use")
+  parser.add_argument(
+    "--game",
+    type=str,
+    default=DEFAULT_GAME,
+    choices=available_games(),
+    help="Game to train on",
+  )
 
   return parser.parse_args()
 
@@ -43,7 +51,12 @@ def train() -> None:
   args = parse_args()
   am_hp = AMHyperParams(enabled=args.amppo)
   optimizer_hp = DynAGHyperParams() if args.optimizer == "dynag" else AdamHyperParams()
-  hp = PPOHyperParams(total_timesteps=args.steps, am=am_hp, optimizer=optimizer_hp)
+  hp = PPOHyperParams(
+    total_timesteps=args.steps,
+    am=am_hp,
+    optimizer=optimizer_hp,
+    game=args.game,
+  )
 
   mlflow_config = MLflowConfig(
     experiment_name=args.experiment,

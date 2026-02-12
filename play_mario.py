@@ -1,8 +1,23 @@
-from src.gym_env import make_env
+import argparse
+
+from src.gym_env import DEFAULT_GAME, available_games, make_env
 
 
-def main():
-  env = make_env(render=True)
+def parse_args() -> argparse.Namespace:
+  parser = argparse.ArgumentParser()
+  parser.add_argument(
+    "--game",
+    type=str,
+    default=DEFAULT_GAME,
+    choices=available_games(),
+    help="Game to play",
+  )
+  return parser.parse_args()
+
+
+def main() -> None:
+  args = parse_args()
+  env = make_env(render=True, game=args.game)
 
   print("Starting Super Mario Bros!")
   print(f"Action space: {env.action_space}")
