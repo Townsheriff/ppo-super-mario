@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 
 from src.actor_critic import ActorCriticCNN
-from src.gym_env import make_env
+from src.gym_env import DEFAULT_GAME, available_games, make_env
 from src.video_recorder import VideoRecorder
 
 
@@ -27,6 +27,13 @@ def main():
   ap.add_argument("--mode", choices=["greedy", "sample"], default="greedy")
   ap.add_argument("--seed", type=int, default=0)
   ap.add_argument("--record", type=str, default=None, help="folder to save videos")
+  ap.add_argument(
+    "--game",
+    type=str,
+    default=DEFAULT_GAME,
+    choices=available_games(),
+    help="Game to play",
+  )
   args = ap.parse_args()
 
   np.random.seed(args.seed)
@@ -39,7 +46,7 @@ def main():
   else:
     device = torch.device("cpu")
 
-  env = make_env(render=not args.record)
+  env = make_env(render=not args.record, game=args.game)
   recorder = VideoRecorder(env, args.record) if args.record else None
 
   n_actions = env.action_space.n

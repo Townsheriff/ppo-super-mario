@@ -55,6 +55,7 @@ class PPOHyperParams:
   anneal_lr: bool = True
   checkpoint_freq: int = 100_000
   render: bool = False
+  game: str = "mario"
   seed: int = 0
   adv_eps: float = 1e-8
   tppo_beta: float = 1.0
@@ -149,7 +150,7 @@ class PPOTrainer:
 
   def _setup_environment(self):
     """Initialize the Mario environment."""
-    return make_vec_env(n_envs=self.hp.n_envs, render=self.hp.render)
+    return make_vec_env(n_envs=self.hp.n_envs, render=self.hp.render, game=self.hp.game)
 
   def _setup_buffer(self, obs_shape: tuple) -> RolloutBuffer:
     """Create the rollout buffer for storing experiences."""
